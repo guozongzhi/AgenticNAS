@@ -70,6 +70,7 @@
 
 | Status | Paper | Year/Venue | Tags | Note | Next action |
 |---|---|---|---|---|---|
+| codex_draft | [Amortizing Scaling Law Construction Costs](https://arxiv.org/abs/2609.05016) | 2026/NeurIPS AXIOM Workshop, arXiv v2 | `mixed-search-space`, `hpo`, `bayesian-optimization`, `scaling-law`, `compute-budget` | [解析](parsed/2026-neuripsw-amortizing-scaling-law-costs.md) | 分离模型规模、token fidelity 与 recipe HPO；在 fixed architecture 上用实际 GPU/墙钟/失败账本复核 compute-window 策略 |
 | codex_draft | [Hyperparameter and Neural Architecture Search via Evolutionary Optimization for Reinforcement Learning: HPNAS-RL](https://arxiv.org/abs/2610.36882) | 2026/arXiv | `mixed-search-space`, `nas`, `hpo`, `reinforcement-learning` | [解析](parsed/2026-arxiv-hpnas-rl-mixed.md) | 拆成 architecture-only 与 recipe-only 两轨，补 seeds、GPU-hours、失败/重复账本后再做 matched-budget joint 对照 |
 | codex_draft | [Self-EvolveRec: Self-Evolving Recommender Systems with LLM-based Directional Feedback](https://arxiv.org/abs/2602.12612) | 2026/NeurIPS | `mle-agent`, `mixed-search-space`, `recommender`, `directional-feedback`, `memory` | [解析](parsed/2026-neurips-self-evolverec-directional-feedback.md) | 冻结 typed architecture-only 动作和 evaluator；保留 critique+probe+archive，并补 failed/invalid/duplicate/GPU/token 完整账本 |
 | codex_draft | [BeFit: Shifting Complexity from Weights to Bernstein Activations for Resource-Constrained Sensing](https://arxiv.org/abs/2611.23520) | 2026/arXiv | `nas`, `mixed-search-space`, `hardware-aware`, `time-series`, `real-device` | [解析](parsed/2026-arxiv-befit-hardware-aware-nas.md) | 从结构搜索移除 learning-rate 字段；按同 attempted trials 重跑 random/evolution，并补 energy 与 pruning/failure ledger |
@@ -98,6 +99,7 @@
 
 | Status | Paper | Year/Venue | Tags | Note | Next action |
 |---|---|---|---|---|---|
+| codex_draft | [AlignedHPO: Efficient Surrogate-Guided Loss Hyperparameter Optimization](https://arxiv.org/abs/2611.22658) | 2026/arXiv | `hpo`, `fixed-architecture`, `hypergradient`, `loss-hyperparameters`, `peak-memory` | [解析](parsed/2026-arxiv-alignedhpo-loss-hpo.md) | 作为 fixed-backbone gradient baseline；补多 seed、端到端 GPU/墙钟、失败账本，并与 random/TPE/CMA-ES matched-budget 对照 |
 | codex_draft | [Multi-objective Hyperparameter Optimization with Expert Priors (PriMO)](https://arxiv.org/abs/2511.08371) | 2025/arXiv v2 | `hpo`, `multi-objective`, `multi-fidelity`, `expert-prior`, `mixed-search-space` | [解析](parsed/2025-arxiv-primo-multi-objective-hpo.md) | 只取 PD1 fixed-architecture 子集；把 100k prior construction 和在线 trials 一并计费，OpenCLIP/LCBench 单列 mixed |
 | codex_draft | [ICICLE: In-Context Inference for Curve-Learning Extrapolation](https://arxiv.org/abs/2611.24469) | 2026/NeurIPS AXIOM Workshop | `hpo`, `multi-fidelity`, `freeze-thaw`, `surrogate`, `mixed-search-space` | [解析](parsed/2026-neuripsw-icicle-freeze-thaw-hpo.md) | 只取 PD1/TaskSet fixed-HPO 子集；分开计 surrogate pretraining 与在线 trials，并补 GPU-hours/failure ledger |
 
@@ -115,6 +117,7 @@
 
 | Status | Paper | Year/Venue | Tags | Note | Next action |
 |---|---|---|---|---|---|
+| codex_draft | [BBOWP-Bench: Evaluating LLMs on Black-Box Optimization Word Problems](https://arxiv.org/abs/2608.02612) | 2026/arXiv v2 | `agentic-bo`, `benchmark`, `search-space-design`, `action-validity`, `budget-awareness` | [解析](parsed/2026-arxiv-bbowp-bench.md) | 复用 variable/range/optimizer validity 与 2×2 消融；在 typed Conv1d 上匹配 attempted/actions/tokens/墙钟并禁止跨轨 search space |
 | codex_draft | [LLINBO: Trustworthy LLM-in-the-Loop Bayesian Optimization](https://arxiv.org/abs/2505.14756) | 2026/arXiv v3 | `agentic-bo`, `llm`, `reliability`, `physical-experiment` | [解析](parsed/2026-arxiv-llinbo-trustworthy-bo.md) | 把 uncertainty gate 映射到 typed Conv1d；匹配 evaluations、LLM calls/tokens、GPU/墙钟并做多 seed 复核 |
 | codex_draft | [A Physical Testbed for Self-Driving Laboratories: Comparing Bayesian and Agentic Optimization in a Minimal Closed-Loop Color Formulation Task](https://arxiv.org/abs/2611.11690) | 2026/arXiv | `agentic-bo`, `physical-experiment`, `cost-reporting` | [解析](parsed/2026-arxiv-physical-agentic-optimization-testbed.md) | 保留 physical attempted-trial 与 API-cost ledger；统一 initial design、tool budget 并增加多 campaign seeds |
 | codex_draft | [An important Bottleneck in LLM Optimizers: Principle-Level Local Optima](https://arxiv.org/abs/2610.24291) | 2026/arXiv v2 | `llm-optimizer`, `feedback`, `diversity-collapse`, `failure-ledger` | [解析](parsed/2026-arxiv-llm-principle-collapse.md) | 在 typed Conv1d space 记录 principle effective count、dominant family 与 plateau remaining budget，并做 novelty-gated matched-budget 对照 |
