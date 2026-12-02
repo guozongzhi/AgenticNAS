@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AgentBMutationActions",
+  "description": "Declarative architecture mutation batch emitted by read-only Agent B.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["actions"],
+  "properties": {
+    "actions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["parent_id", "level", "target_index", "field", "value"],
+        "properties": {
+          "parent_id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Architecture ID selected from observation.pareto_frontier."
+          },
+          "level": {
+            "type": "string",
+            "enum": ["block", "cell", "op"]
+          },
+          "target_index": {
+            "type": ["integer", "null"],
+            "minimum": 0,
+            "description": "Must be null when level=='block'; 0-based layer index when level in {'cell','op'}."
+          },
+          "field": {
+            "type": "string",
+            "enum": ["depth", "num_heads", "ffn_ratio", "ffn_kernel_size", "activation"]
+          },
+          "value": {
+            "type": ["integer", "string"],
+            "description": "New valid value different from the parent field value."
+          }
+        }
+      }
+    }
+  }
+}

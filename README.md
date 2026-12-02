@@ -114,6 +114,8 @@ Agent 提议必须是可序列化、可回放的声明式动作。validator 应�
 
 - [系统设计](docs/design/DESIGN.md)
 - [内部 Agent 接入](docs/guides/INTERNAL_AGENT_GUIDE.md)
+- [混合演化与双 Agent 挂载指南](docs/guides/HYBRID_DUAL_AGENT_ARCHAI.md)
+- [内网移植实操手册](docs/guides/INTRANET_PORTING_PLAYBOOK.md)
 - [LLM 训练参数调优](docs/guides/LLM_TRAINING_TUNING.md)
 - [AutoResearch 技能说明](skills/autoresearch/SKILL.md)
 - [可运行 Demo](demos/README.md)

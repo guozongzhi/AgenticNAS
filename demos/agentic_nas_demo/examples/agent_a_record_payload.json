@@ -1,0 +1,40 @@
+{
+  "evaluations_payload": {
+    "evaluations": [
+      {
+        "arch_id": "a1b2c3d4e5f6",
+        "quality_proxy": 0.4621,
+        "params_m": 0.2145,
+        "latency_proxy_ms": 0.1726
+      },
+      {
+        "arch_id": "f6e5d4c3b2a1",
+        "quality_proxy": 0.6842,
+        "params_m": 2.412,
+        "latency_proxy_ms": 0.6366
+      }
+    ],
+    "failed": {
+      "998877665544": "oom"
+    }
+  },
+  "facts_payload": {
+    "iteration": 1,
+    "oom_arch_ids": ["998877665544"],
+    "diverged_arch_ids": [],
+    "infra_flake_retries": 1,
+    "latency_hotspots": {
+      "f6e5d4c3b2a1": "blocks[4..7] ffn_kernel_size=5 accounts for 62% of target device latency"
+    },
+    "notes": "Node transient mount timeout retried once transparently; 998877665544 exceeded 24GB VRAM."
+  },
+  "agent_a_usage": {
+    "iteration": 1,
+    "role": "agent_a",
+    "model": "internal-ops-model-v1",
+    "prompt_tokens": 420,
+    "completion_tokens": 95,
+    "latency_ms": 1180.0,
+    "prompt_hash": "sha256:ops_prompt_v1"
+  }
+}

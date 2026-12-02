@@ -1,0 +1,108 @@
+{
+  "iteration": 2,
+  "evaluated_count": 11,
+  "remaining_budget": 13,
+  "pareto_frontier": [
+    {
+      "architecture": {
+        "embed_dim": 64,
+        "depth": 4,
+        "vocab_size": 256,
+        "max_seq_len": 128,
+        "blocks": [
+          {"num_heads": 4, "ffn_ratio": 2, "ffn_kernel_size": 1, "activation": "gelu"},
+          {"num_heads": 4, "ffn_ratio": 2, "ffn_kernel_size": 3, "activation": "gelu"},
+          {"num_heads": 4, "ffn_ratio": 2, "ffn_kernel_size": 1, "activation": "silu"},
+          {"num_heads": 4, "ffn_ratio": 2, "ffn_kernel_size": 3, "activation": "gelu"}
+        ]
+      },
+      "evaluation": {
+        "arch_id": "a1b2c3d4e5f6",
+        "quality_proxy": 0.4621,
+        "params_m": 0.2145,
+        "latency_proxy_ms": 0.1726
+      }
+    },
+    {
+      "architecture": {
+        "embed_dim": 128,
+        "depth": 8,
+        "vocab_size": 256,
+        "max_seq_len": 128,
+        "blocks": [
+          {"num_heads": 8, "ffn_ratio": 4, "ffn_kernel_size": 5, "activation": "silu"},
+          {"num_heads": 8, "ffn_ratio": 4, "ffn_kernel_size": 5, "activation": "silu"},
+          {"num_heads": 8, "ffn_ratio": 4, "ffn_kernel_size": 5, "activation": "silu"},
+          {"num_heads": 8, "ffn_ratio": 4, "ffn_kernel_size": 5, "activation": "silu"},
+          {"num_heads": 8, "ffn_ratio": 4, "ffn_kernel_size": 5, "activation": "silu"},
+          {"num_heads": 8, "ffn_ratio": 4, "ffn_kernel_size": 5, "activation": "silu"},
+          {"num_heads": 8, "ffn_ratio": 4, "ffn_kernel_size": 5, "activation": "silu"},
+          {"num_heads": 8, "ffn_ratio": 4, "ffn_kernel_size": 5, "activation": "silu"}
+        ]
+      },
+      "evaluation": {
+        "arch_id": "f6e5d4c3b2a1",
+        "quality_proxy": 0.6842,
+        "params_m": 2.412,
+        "latency_proxy_ms": 0.6366
+      }
+    }
+  ],
+  "allowed_action_schema": {
+    "response": {"actions": "array"},
+    "action": {
+      "parent_id": "string from pareto_frontier",
+      "level": ["block", "cell", "op"],
+      "target_index": "null for block; integer for cell/op",
+      "field": {
+        "block": ["depth"],
+        "cell": ["num_heads", "ffn_ratio"],
+        "op": ["ffn_kernel_size", "activation"]
+      },
+      "value": "a different value allowed by the architecture description"
+    }
+  },
+  "requested_action_count": 4,
+  "native_evolution_quota": 2,
+  "evolution_signals": {
+    "hypervolume_2d": 0.819522,
+    "frontier_crowding_gaps": [
+      {
+        "left_arch_id": "a1b2c3d4e5f6",
+        "right_arch_id": "f6e5d4c3b2a1",
+        "latency_window_ms": [0.1726, 0.6366],
+        "quality_window": [0.4621, 0.6842],
+        "latency_gap_ms": 0.464,
+        "quality_gap": 0.2221,
+        "hv_pocket_area": 0.103054
+      }
+    ]
+  },
+  "memory": {
+    "visited_arch_ids": ["a1b2c3d4e5f6", "f6e5d4c3b2a1", "998877665544"],
+    "field_sensitivity": [
+      {
+        "level": "op",
+        "field": "ffn_kernel_size",
+        "attempts": 3,
+        "failed": 0,
+        "frontier_hits": 2,
+        "mean_delta_quality": 0.004,
+        "mean_delta_latency_ms": -0.012
+      }
+    ],
+    "recent_lineage": [],
+    "agent_a_facts": [
+      {
+        "iteration": 1,
+        "oom_arch_ids": ["998877665544"],
+        "diverged_arch_ids": [],
+        "infra_flake_retries": 1,
+        "latency_hotspots": {
+          "f6e5d4c3b2a1": "blocks[4..7] ffn_kernel_size=5 accounts for 62% of target device latency"
+        },
+        "notes": "10-layer embed_dim=128 candidate hit VRAM cap at batch=64."
+      }
+    ]
+  }
+}

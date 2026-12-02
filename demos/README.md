@@ -14,8 +14,9 @@
 ```bash
 PYTHONPATH=demos python3 -m unittest discover -s demos/agentic_nas_demo/tests -v
 PYTHONPATH=demos python3 -m agentic_nas_demo --iterations 3
+PYTHONPATH=demos python3 -m agentic_nas_demo.hybrid_bridge --help
 PYTHONPATH=demos/llm_paper_analysis python3 -m unittest discover \
   -s demos/llm_paper_analysis/tests -v
 ```
 
-默认 trace 写入 `demos/agentic_nas_demo/outputs/demo/`。
+默认 trace 写入 `demos/agentic_nas_demo/outputs/demo/`；双 Agent 混合演化契约样例位于 `demos/agentic_nas_demo/examples/`。

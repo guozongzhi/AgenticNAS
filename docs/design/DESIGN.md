@@ -149,6 +149,14 @@ policy = CallableJsonAgent(company_completion)
 
 completion function 是唯一的模型相关边界。搜索空间、验证器、评估器和 Pareto 逻辑不依赖模型提供方。
 
+### 6.1 单步混合演化桥接（`hybrid_bridge`）
+
+面向 OpenCode、Codex 等外部 Agent 宿主时，`SteppableHybridSession` 将整轮循环拆为单步 `init → record → export-obs → commit-actions` 接口，不另建重型控制框架：
+
+- **经典几何与统计信号**：`pareto.py` 提供精确二维超体积 `hypervolume_2d` 与前沿稀疏空洞排序 `frontier_crowding_gaps`（按最大潜在 `ΔHV` 面积定位未覆盖的延迟-质量区间），桥接层汇总每个 `(level, field)` 的历史父子边际斜率 `field_sensitivity`；
+- **混合配额与原生回退**：每轮按 `llm_ratio` 将提案预算分配给候选生成 Agent 与原生随机变异，非法或重复动作分别计入 `invalid_actions` / `duplicate_actions`，并可自动回退原生变异补齐并发槽位；
+- **双 Agent 职责与分账**：执行侧仅允许写入描述性事实 `AgentAFacts`（拦截处方性字段并隔离 `infra_flake_retries`），同时将执行侧 `agent_a` 与策略侧 `agent_b` 的 Token 消耗独立入账。
+
 ## 7. 从 Demo 到研究系统
 
 建议按以下顺序替换组件：
