@@ -1,34 +1,47 @@
 # 内网移植实操手册（Clean-Room → 内部 Archai 与私有模型端点）
 
-本手册面向离线/受限内网环境，提供从本仓库参考实现向**公司内部 Archai `EvolutionParetoSearch`、真实训练/硬件测速管线及内网 OpenCode / Codex / 自研 Harness** 移植的分步清单、适配层代码骨架、易错点排障以及可直接粘贴给内网 Coding Agent 执行的任务书。
+本手册面向离线/受限内网环境，整合内部安全脱敏边界、从本仓库统一参考实现向**公司内部 Archai `EvolutionParetoSearch`、真实训练/硬件测速管线及内网 OpenCode / Codex / 自研 Harness** 移植的分步清单、适配层骨架、易错点排障以及可直接粘贴给内网 Coding Agent 执行的任务书。
 
 > **安全红线**：移植过程严格单向（外部 clean-room 参考 → 内网工程）。切勿将内部模型源码、真实私有算子名、业务数据集名称或内网实验原始轨迹逆向导出到外部仓库。
 
 ---
 
-## 1. 离线搬运最小文件清单
+## 1. 离线搬运最小文件清单与信息边界
 
-将以下零第三方依赖参考文件拷入内网工作目录即可先在本地跑通控制流验证（注：若调度机仅跑桥接状态机、训练分发到远端 GPU 节点，[`hybrid_bridge.py`](../../demos/agentic_nas_demo/hybrid_bridge.py) 除默认演示 `evaluate` 外**仅依赖 Python 3.10+ 标准库**）：
+### 1.1 最小搬运清单
+
+将 [`demos/agentic_nas_demo/`](../../demos/agentic_nas_demo/) 拷入内网旁路目录即可在本地跑通单测与控制流验证：
 
 | 外部参考文件 | 内网用途 | 是否需要修改 |
 | --- | --- | --- |
-| [`demos/agentic_nas_demo/pareto.py`](../../demos/agentic_nas_demo/pareto.py) | Pareto 支配排序、`hypervolume_2d`、`frontier_crowding_gaps` | 仅需按内部真实目标调整参考点 `ref_latency_ms` 与方向归一化 |
-| [`demos/agentic_nas_demo/hybrid_bridge.py`](../../demos/agentic_nas_demo/hybrid_bridge.py) | 单步 `Ask/Tell` 状态机、`llm_ratio` 混合器、双账本与 `results.tsv` | 将搜索空间 3 个钩子替换为内部 `ArchaiSearchSpace` 适配器 |
-| [`demos/agentic_nas_demo/examples/agent_b_actions.schema.json`](../../demos/agentic_nas_demo/examples/agent_b_actions.schema.json) | 限制 `Agent B` 结构化 JSON 输出的 Schema | 将 `field` 枚举替换为内部允许暴露的脱敏字段名 |
-| [`demos/agentic_nas_demo/tests/test_hybrid_bridge.py`](../../demos/agentic_nas_demo/tests/test_hybrid_bridge.py) | 状态机、回退补位、防越权与双账本契约测试 | 保留并补充内部搜索空间边界单测 |
+| [`pareto.py`](../../demos/agentic_nas_demo/pareto.py) | Pareto 支配排序、`hypervolume_2d`、`frontier_crowding_gaps` | 仅需按内部真实目标调整参考点 `ref_quality / ref_latency_ms` 与方向归一化 |
+| [`search.py`](../../demos/agentic_nas_demo/search.py) + [`__main__.py`](../../demos/agentic_nas_demo/__main__.py) | 统一单步 `Ask/Tell` 状态机、`llm_ratio` 混合器、双账本与 `results.tsv` | 将搜索空间 3 个钩子替换为内部 `ArchaiSearchSpace` 适配器 |
+| [`examples/agent_b_actions.schema.json`](../../demos/agentic_nas_demo/examples/agent_b_actions.schema.json) | 限制 `Agent B` 结构化 JSON 输出的 Schema | 将 `field` 枚举替换为内部允许暴露的脱敏字段名 |
+| [`tests/test_demo.py`](../../demos/agentic_nas_demo/tests/test_demo.py) | 状态机、4–10 层边界、回退补位、防越权与双账本契约测试 | 保留并补充内部搜索空间边界单测 |
+
+### 1.2 内部原始日志 vs 可公开 Clean-Room 日志边界
+
+| 数据类型 | 内网原始日志 | 外部公开 Clean-Room 材料 |
+| --- | --- | --- |
+| 源码和内部算子实现 | 保留 | 严禁导出 |
+| 真实私有 op 名称 | 保留 | 替换为脱敏匿名 ID（如 `op_a / op_b`） |
+| 完整架构图 | 保留 | 仅公开公共 benchmark 架构 |
+| 公司业务任务/数据 | 保留 | 严禁导出或仅按审批范围引用 |
+| Agent 动作类别与合法率统计 | 保留 | 可聚合统计 |
+| Hypervolume / 预算曲线 | 保留 | 仅在脱敏并获公司审批后导出 |
+| 内部系统提示词 | 保留 | 外部另维护无机密公共版本 |
+
+> 不要假设 SHA-256 架构 ID 自动满足匿名化要求；是否允许跨边界导出仍以公司安全审批为准。
 
 ---
 
 ## 2. 对接内部 Archai 的四点替换（适配层骨架）
 
-不要拆改内部 Archai 原有的训练器、缓存和模型构建代码。在内部工程新建一个薄适配模块 `internal_hybrid_adapter.py`，只实现以下 **4 个桥接点**：
+不要拆改内部 Archai 原有的训练器、缓存和模型构建代码。在内部工程新建薄适配模块 `internal_archai_adapter.py`，只实现以下 **4 个桥接点**：
 
-### 2.1 算子双向脱敏映射（兼顾内网合规与预训练偏置检验）
-
-若内网 LLM 端点只允许接收脱敏标识（或实验需检验 Agent 是否依赖算子先验名称），在导出观察包与解析动作之间加一层双向字典，内部 `ArchaiSearchSpace` 完全无感：
+### 2.1 算子双向脱敏映射（兼顾合规与预训练偏置检验）
 
 ```python
-# 内部真实算子 <-> Agent 可见标识（双向一一映射）
 INTERNAL_TO_PUBLIC_OP = {
     "company_custom_conv_k3_v2": "op_a",
     "company_custom_conv_k5_gated": "op_b",
@@ -39,7 +52,7 @@ PUBLIC_TO_INTERNAL_OP = {v: k for k, v in INTERNAL_TO_PUBLIC_OP.items()}
 
 ### 2.2 搜索空间三函数替换
 
-将 [`hybrid_bridge.py`](../../demos/agentic_nas_demo/hybrid_bridge.py) 中的 `random_spec`、`random_action`、`apply_action` 映射到内部 `ArchaiSearchSpace`：
+将 [`search.py`](../../demos/agentic_nas_demo/search.py) 中的 `random_spec`、`random_action`、`apply_action` 映射到内部 `ArchaiSearchSpace`：
 
 ```python
 class InternalArchaiSpacePort:
@@ -48,13 +61,10 @@ class InternalArchaiSpacePort:
 
     def sample_initial(self, rng) -> tuple[str, dict]:
         model = self.space.random_sample(rng=rng)
-        anon_spec = export_anonymous_spec(model.metadata)
-        return model.archid, anon_spec
+        return model.archid, export_anonymous_spec(model.metadata)
 
     def apply_declarative_action(self, parent_model, action: dict):
-        # 1. 将脱敏值还原为内部算子/参数
-        # 2. 调用内部受控 block/cell/op 变异构造子模型并执行 space.validate(child)
-        # 3. 严禁 eval/exec 任何代码字符串
+        # 还原脱敏标识 -> 调用内部受控 block/cell/op 变异并执行 space.validate(child)
         child_model = build_validated_child(self.space, parent_model, action)
         return child_model.archid, export_anonymous_spec(child_model.metadata)
 
@@ -64,21 +74,22 @@ class InternalArchaiSpacePort:
         return action_record, child_model.archid, export_anonymous_spec(child_model.metadata)
 ```
 
-### 2.3 真实评估指标方向与参考点校准（高频踩坑点！）
+### 2.3 真实评估指标方向与参考点校准（高频踩坑点）
 
-[`pareto.py`](../../demos/agentic_nas_demo/pareto.py) 默认契约为 **`quality` 越大越好（Maximize），`params_m` 与 `latency_ms` 越小越好（Minimize）**。内网对接真实评估器时务必核对以下三项：
+[`pareto.py`](../../demos/agentic_nas_demo/pareto.py) 默认契约为 **`quality` 越大越好（Maximize），`params_m` 与 `latency_ms` 越小越好（Minimize）**。内网对接真实评估器时务必核对：
 
-1. **指标方向统一**：
-   - 若内部主指标为 **Validation Loss / Perplexity / Error Rate（越小越好）**，入账时必须做单调方向转换（例如存 `quality = -val_loss` 或 `1.0 / (1.0 + val_loss)`，并在字段说明中注明），否则 Pareto 非支配方向会完全反转！
-2. **Hypervolume 参考点（`ref_quality`, `ref_latency_ms`）标定**：
-   - 不要沿用 Demo 默认的 `ref_latency_ms = 1.5`！
-   - **标定公式**：跑完 `round_00` 初始种群后，将 `ref_latency_ms` 设为 **目标设备延迟硬上限的 `1.1 ~ 1.2` 倍**（例如端侧 SLA 上限 `20 ms`，则固定 `ref_latency_ms = 24.0`），`ref_quality` 设为略低于最差可接受基线的常数，并在整个 3-Seed 实验的所有基线间**严格锁死同一参考点**（参考点不同会导致跨实验 Hypervolume 数值不可比）。
-3. **真实设备延迟去噪**：
-   - 上板测速必须包含预热（Warmup ≥ 20 次）并取多次测量中位数/P50（≥ 50 次），防止设备降频抖动产生伪非支配解。
+1. **指标方向统一**：若内部主指标为 **Validation Loss / Perplexity / Error Rate（越小越好）**，入账时统一做单调方向转换（如 `quality = -val_loss`），并同步传入负 `--ref-quality`（如 `--ref-quality -10.0`）。
+2. **Hypervolume 参考点锁定**：跑完 `round_00` 初始种群后，将 `--ref-latency-ms` 设为**目标设备延迟硬上限的 `1.1 ~ 1.2` 倍**，并在同一实验的所有基线与随机种子间严格锁定同一参考点。
+3. **真实设备测速去噪**：上板测速包含预热（Warmup ≥ 20 次）并取多次测量中位数（≥ 50 次），防止设备温度降频产生伪非支配解。
 
-### 2.4 内网模型 API 封装（供批量实验模式使用）
+### 2.4 内网多模型（GLM / MiniMax / Claude）接入与实验定位
 
-除交互式使用 OpenCode / Codex 外，若需在后台一键连跑 3 个随机种子的消融实验，只需给 [`run_hybrid_search`](../../demos/agentic_nas_demo/hybrid_bridge.py) 传入一个约 25 行的内网 HTTP 客户端函数：
+不要同时让两个大模型在单次提案内自由辩论，应把模型能力与混合演化机制分开验证：
+
+- **主实验**：固定一个内网主力模型（如 Claude 或 GLM），比较 `llm_ratio = 0.0`（原生演化）、`stateless`、`memory` 与 `llm_ratio = 0.67`（混合演化）；
+- **模型迁移实验**：保持同一提示词、同一初始种群与相同候选预算，将 `Agent B` 端点切换到另一内网模型（如 MiniMax），验证收益来自混合演化与几何空洞机制而非单一模型偏好。
+
+批量实验可通过约 25 行标准库 HTTP 封装直接接入 [`run_search`](../../demos/agentic_nas_demo/search.py)：
 
 ```python
 import hashlib
@@ -131,10 +142,10 @@ def make_intranet_agent_b(endpoint: str, api_key: str, model_name: str, system_p
 
 ## 3. 可直接复制给内网 Coding Agent 的《自动化移植任务书》
 
-在内网机器打开 OpenCode / Codex / Claude Code，将内部 Archai 仓库与拷入的参考文件放在同一工作区，替换下方方括号占位符后直接发送：
+在内网打开 OpenCode / Codex / Claude Code，将内部 Archai 仓库与拷入的 `agentic_nas_demo` 参考包放在同一工作区，替换方括号路径后直接发送：
 
 ```text
-请帮我将外部 clean-room 参考实现（hybrid_bridge.py / pareto.py）移植对接到当前内部 Archai NAS 工程中。
+请帮我将外部 clean-room 参考实现（agentic_nas_demo/search.py 与 pareto.py）移植对接到当前内部 Archai NAS 工程中。
 
 【内部工程信息】
 - 内部 Archai 搜索控制器路径：[填写 EvolutionParetoSearch 所在文件路径]
@@ -147,15 +158,16 @@ def make_intranet_agent_b(endpoint: str, api_key: str, model_name: str, system_p
 2. 当设置 llm_ratio=0.0 时，搜索流程必须 100% 退化为内部原生演化行为，不影响原有回归测试。
 3. Agent B 只能输出声明式 block/cell/op 变异 JSON，不得生成或执行任何模型源码。
 4. 执行侧回填的 AgentAFacts 只能包含客观异常（OOM、发散、算子耗时热点）与 infra_flake_retries，保留处方字段拦截校验。
+5. 对私有算子名实施双向脱敏映射，不把未审批源码或算子细节发往未授权端点。
 
 【执行步骤】
 第一步（只读勘察，先汇报再改代码）：
-- 阅读上述内部路径，定位：1) 架构元数据与唯一哈希生成方式；2) 原生单步 mutate 实现；3) 目标指标名称与优化方向（确认最大化还是最小化）；4) 延迟/显存单位与典型量级。
+- 阅读上述内部路径，定位：1) 架构元数据与唯一哈希生成方式；2) 原生单步 mutate 实现；3) 目标指标名称与优化方向（最大化或最小化）；4) 延迟/显存单位与典型量级。
 - 输出预计新增/修改的文件清单与 4 个适配函数签名，等待确认。
 
 第二步（实现薄桥接层）：
-- 新建 internal_hybrid_bridge.py，将 SteppableHybridSession 的初始采样、动作应用、原生变异回退对接到内部 SearchSpace，并校准 hypervolume_2d 的参考点与指标正负号方向。
-- 保持 init / record / export-obs / commit-actions 四个 CLI 子命令契约不变。
+- 新建 internal_archai_bridge.py，将 SteppableHybridSession 的初始采样、动作应用、原生变异回退对接到内部 SearchSpace，并校准 hypervolume_2d 的参考点（--ref-quality / --ref-latency-ms）与指标正负号方向。
+- 保持 init / record / export-obs / commit-actions / status 五个单步 CLI 子命令契约不变。
 
 第三步（单测与冒烟验收）：
 - 编写单元测试覆盖：1) 合法与越界 block/cell/op 动作；2) 重复架构去重与 fallback_to_native 补位；3) 指标方向与二维 Hypervolume 单调性；4) CLI 完整单轮往返。
@@ -168,20 +180,19 @@ def make_intranet_agent_b(endpoint: str, api_key: str, model_name: str, system_p
 
 ### 4.1 验收清单（全部打勾后再启动正式 GPU 搜索）
 
-- [ ] **训练配方冻结核验**：确认所有候选共享完全一致的优化器、学习率调度、数据划分、训练步数/样本上限与随机种子策略。
-- [ ] **指标方向核验**：手工构造一个高精度低延迟点与一个低精度高延迟点，验证 `pareto_frontier` 仅保留前者且 `hypervolume_2d` 严格增大。
-- [ ] **参考点锁定**：已根据初始种群真实延迟上限标定 `ref_latency_ms` 并写入实验 `PROTOCOL.md`。
-- [ ] **原生退化一致性**：`llm_ratio = 0.0` 下连续跑 2 代，`invalid_actions == 0` 且能正常更新前沿与 `results.tsv`。
-- [ ] **回退槽位满载**：故意向 `commit-actions` 注入 1 条越界动作与 1 条重复动作，确认 `fallback_to_native` 自动补满当轮并发数，GPU 队列不空槽。
-- [ ] **运维抖动隔离**：模拟 1 次瞬时集群重连并填入 `infra_flake_retries: 1`，确认该架构未被标为 `failed` 且可正常重测。
-- [ ] **双 Agent 权限锁死**：在宿主中验证 `@pareto-architect` 子代理无法调用 `bash` 或修改任何仓库文件。
-- [ ] **双成本账本落盘**：确认 `search_result.json` 中 `gpu_seconds_total`、`agent_a_tokens_total`、`agent_b_tokens_total` 均大于 0 且分开统计。
+- [ ] **训练配方冻结核验**：所有候选共享完全一致的优化器、学习率调度、数据划分、训练样本/步数上限与随机种子策略。
+- [ ] **指标方向核验**：手工构造高精度低延迟点与低精度高延迟点，验证 `pareto_frontier` 仅保留前者且 `hypervolume_2d` 严格增大。
+- [ ] **参考点锁定**：已根据初始种群真实指标标定 `--ref-quality` 与 `--ref-latency-ms` 并写入实验 `PROTOCOL.md`。
+- [ ] **原生退化一致性**：`llm_ratio = 0.0` 下连续跑 2 代，`invalid_actions == 0` 且正常更新前沿与 `results.tsv`。
+- [ ] **回退槽位满载**：故意向 `commit-actions` 注入越界与重复动作，确认 `fallback_to_native` 自动补满当轮并发槽位。
+- [ ] **运维抖动隔离**：填入 `infra_flake_retries: 1`，确认该架构未被标为 `failed` 且可正常重测。
+- [ ] **双 Agent 权限锁死**：验证 `@pareto-architect` 子代理无法调用 `bash` 或修改仓库文件。
+- [ ] **双成本账本落盘**：确认 `search_result.json` 中 `gpu_seconds_total`、`agent_a_tokens_total`、`agent_b_tokens_total` 独立入账。
 
 ### 4.2 常见移植故障速查
 
 | 现象 | 根因定位 | 解决方式 |
 | --- | --- | --- |
-| `hypervolume_2d` 恒为 `0.0` | 真实延迟超过了默认 `ref_latency_ms=1.5`（例如真机延迟为 `15 ms`），导致全部点被判在参考点外 | 在 `init` 时传入高于硬件 SLA 上限的 `ref_latency_ms`（如 `25.0`） |
-| Pareto 前沿挑出了精度最差模型 | 内部指标是 `loss / perplexity`（越小越好），直接塞进了按最大化计算的 `quality` 字段 | 入账前统一转为最大化标量（如 `-val_loss`） |
-| Linux CLI 报 `OSError: [Errno 36] File name too long` | 命令行内联传入了超长 JSON 字符串且旧脚本直接对其调了 `Path(s).is_file()` | 将大 JSON 落盘传文件路径，或使用最新版 [`_load_json_arg`](../../demos/agentic_nas_demo/hybrid_bridge.py) |
+| `hypervolume_2d` 恒为 `0.0` | 真机延迟超过了默认 `ref_latency_ms=1.5` 或 `-val_loss` 低于默认 `ref_quality=0.0` | 在 `init` 时显式传入适配真实量纲的 `--ref-latency-ms` 与 `--ref-quality` |
+| Pareto 前沿挑出了精度最差模型 | 内部指标是 `loss / perplexity`（越小越好），直接填入了按最大化计算的 `quality` 字段 | 入账前统一转为最大化标量（如 `-val_loss`） |
 | 多轮后 `Agent B` 重复率明显升高 | `memory_mode` 被误设为 `"stateless"`，或提示词未要求避开 `memory.visited_arch_ids` | 开启 `memory_mode="memory"` 并保持 `llm_ratio=0.67` 让原生演化维持种群多样性 |

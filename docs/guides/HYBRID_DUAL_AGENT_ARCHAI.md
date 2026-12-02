@@ -1,6 +1,6 @@
 # 基于 Archai 的轻量混合演化与双 Agent 挂载指南
 
-本文说明如何在**不引入重型新框架、不重写现有 Archai 核心**的前提下，将 `EvolutionParetoSearch` 拆解为轻量单步 `Ask / Tell` 桥接接口（参考实现见 [`hybrid_bridge.py`](../../demos/agentic_nas_demo/hybrid_bridge.py)），并挂载到 **OpenCode、Codex 或自研 Harness** 的双 Agent 协作闭环中。内网落地与代码替换细节请配合阅读 [内网移植实操手册](INTRANET_PORTING_PLAYBOOK.md)。
+本文说明如何在**不引入重型新框架、不重写现有 Archai 核心**的前提下，将 `EvolutionParetoSearch` 拆解为轻量单步 `Ask / Tell` 桥接接口（统一实现见 [`search.py`](../../demos/agentic_nas_demo/search.py) 与 [`__main__.py`](../../demos/agentic_nas_demo/__main__.py)），并挂载到 **OpenCode、Codex 或自研 Harness** 的双 Agent 协作闭环中。内网落地、安全脱敏边界与代码替换细节请配合阅读 [内网移植实操手册](INTRANET_PORTING_PLAYBOOK.md)。
 
 ---
 
@@ -10,8 +10,8 @@
 
 | 组件 | 角色定位 | 允许权限 | 严格禁止 |
 | --- | --- | --- | --- |
-| **`hybrid_bridge` + Archai 内核** | 确定性状态机与数学真理源 | 架构合法性校验、`arch_id` 去重、原生 `mutate`、Pareto/Hypervolume 计算、原子落盘 | 不绑定任何特定 LLM SDK 或集群接口 |
-| **Agent A（执行与数据官）** | 主会话 / 队列唤醒宿主 | 提交训练与真机测速作业、原地重试 `infra_flake`、只读提取客观日志事实、调用 `hybrid_bridge` | 禁改模型源码与冻结训练配方；禁止向观察包塞入主观修改建议 |
+| **`SteppableHybridSession` + Archai 内核** | 确定性状态机与数学真理源 | 架构合法性校验、`arch_id` 去重、原生 `mutate`、Pareto/Hypervolume 计算、原子落盘 | 不绑定任何特定 LLM SDK 或集群接口 |
+| **Agent A（执行与数据官）** | 主会话 / 队列唤醒宿主 | 提交训练与真机测速作业、原地重试 `infra_flake`、只读提取客观日志事实、调用单步 CLI 存盘 | 禁改模型源码与冻结训练配方；禁止向观察包塞入主观修改建议 |
 | **Agent B（候选架构策略官）** | 无工具只读 Subagent | 仅读取 `export-obs` 导出的 JSON 观察包，返回声明式 `MutationAction` JSON | 禁用 `bash`、`edit`、`write` 与任何外部集群调用 |
 
 ### 1.2 状态机流转
@@ -38,9 +38,9 @@
    - `iteration`（`int`）：当前世代号（`0` 为初始种群）。
    - `candidates`（`list`）：每项含 `arch_id`（规范化架构 SHA-256 前 12 位）与完整声明式 `architecture`。
 2. **评测回执与客观事实** — 样例见 [`agent_a_record_payload.json`](../../demos/agentic_nas_demo/examples/agent_a_record_payload.json)
-   - `--evaluations`：`{"evaluations": [{"arch_id", "quality_proxy", "params_m", "latency_proxy_ms"}], "failed": {"<arch_id>": "oom|nan_divergence|timeout"}}`。注意：失败架构计入 `attempted_count` 搜索预算，但不进入 Pareto 前沿。
-   - `--facts`（[`AgentAFacts`](../../demos/agentic_nas_demo/hybrid_bridge.py)）：仅限客观描述字段 `oom_arch_ids`、`diverged_arch_ids`、`infra_flake_retries`（集群瞬时故障重试次数，独立记账不污染架构记忆）、`latency_hotspots`（如某几层算子耗时占比）与 `notes`。桥接器会自动拦截 `actions / proposals / recommended_field` 等越界处方键。
-   - `--agent-a-usage` / `--agent-b-usage`（[`LLMUsageRecord`](../../demos/agentic_nas_demo/hybrid_bridge.py)）：记录 `iteration`、`role`（`agent_a` 或 `agent_b`）、`model`、`prompt_tokens`、`completion_tokens`、`latency_ms`、`prompt_hash`。
+   - `--evaluations`：`{"evaluations": [{"arch_id", "quality_proxy", "params_m", "latency_proxy_ms"}], "failed": {"<arch_id>": "oom|nan_divergence|timeout"}}`。失败架构计入 `attempted_count` 搜索预算，但不进入 Pareto 前沿。
+   - `--facts`（[`AgentAFacts`](../../demos/agentic_nas_demo/search.py)）：仅限客观描述字段 `oom_arch_ids`、`diverged_arch_ids`、`infra_flake_retries`（集群瞬时故障重试次数，独立记账不污染架构记忆）、`latency_hotspots` 与 `notes`。状态机会自动拦截 `actions / proposals / recommended_field` 等越界处方键。
+   - `--agent-a-usage` / `--agent-b-usage`（[`LLMUsageRecord`](../../demos/agentic_nas_demo/search.py)）：记录 `iteration`、`role`（`agent_a` 或 `agent_b`）、`model`、`prompt_tokens`、`completion_tokens`、`latency_ms`、`prompt_hash`。
 3. **混合演化观察包 `iteration_XX_observation.json`** — 样例见 [`hybrid_observation.json`](../../demos/agentic_nas_demo/examples/hybrid_observation.json)
    - 基础前沿：`pareto_frontier`、`remaining_budget`、`allowed_action_schema`。
    - 配额说明：`requested_action_count`（归属 `Agent B` 的名额 `round(proposals * llm_ratio)`）与 `native_evolution_quota`（归属底层原生随机变异的名额）。
@@ -56,24 +56,24 @@
 ## 3. 单轮四步 CLI 闭环
 
 ```bash
-BRIDGE="PYTHONPATH=demos python3 -m agentic_nas_demo.hybrid_bridge"
+NAS_CLI="PYTHONPATH=demos python3 -m agentic_nas_demo"
 RUN_DIR="demos/agentic_nas_demo/outputs/hybrid_run"
 
 # 1. 初始化种群（产出 round_00_candidates.json）
-$BRIDGE init --run-dir "$RUN_DIR" \
+$NAS_CLI init --run-dir "$RUN_DIR" \
   --seed 7 --initial-population 6 --iterations 5 --proposals 6 --llm-ratio 0.67
 
 # 2. Agent A 完成训练与真机测速后回填（原子写出 results.tsv 与 search_result.json）
-$BRIDGE record --run-dir "$RUN_DIR" \
+$NAS_CLI record --run-dir "$RUN_DIR" \
   --evaluations "$RUN_DIR/round_00_evals.json" \
   --facts '{"iteration": 0, "infra_flake_retries": 0, "latency_hotspots": {}}' \
   --gpu-seconds 120.5
 
 # 3. 导出喂给 Agent B 的纯净观察包
-$BRIDGE export-obs --run-dir "$RUN_DIR" --out "$RUN_DIR/obs_01.json"
+$NAS_CLI export-obs --run-dir "$RUN_DIR" --out "$RUN_DIR/obs_01.json"
 
 # 4. 只读唤起 Agent B 拿到提案后，校验并与原生演化混编生成 round_01_candidates.json
-$BRIDGE commit-actions --run-dir "$RUN_DIR" \
+$NAS_CLI commit-actions --run-dir "$RUN_DIR" \
   --actions "$RUN_DIR/actions_01.json" \
   --agent-b-usage '{"iteration": 1, "role": "agent_b", "model": "internal-llm", "prompt_tokens": 850, "completion_tokens": 140}'
 ```
@@ -92,7 +92,7 @@ $BRIDGE commit-actions --run-dir "$RUN_DIR" \
   "agent": {
     "ops-steward": {
       "mode": "primary",
-      "description": "Agent A：提交评估作业、提取客观日志事实并调用 hybrid_bridge 存盘",
+      "description": "Agent A：提交评估作业、提取客观日志事实并调用 agentic_nas_demo 存盘",
       "permission": {
         "edit": "deny",
         "write": "allow",
@@ -130,7 +130,6 @@ codex exec \
 
 ```bash
 while true; do
-  STATUS=$(PYTHONPATH=demos python3 -m agentic_nas_demo.hybrid_bridge status --run-dir "$RUN_DIR" | jq -r '.evaluated_count')
   STATE=$(jq -r '.status' "$RUN_DIR/state.json")
   [[ "$STATE" == "completed" ]] && break
 
@@ -138,14 +137,14 @@ while true; do
     # 纯 Python/Shell 提交集群作业并阻塞等待硬件回执（此阶段 0 LLM 开销）
     ./internal_scripts/run_and_wait_cluster_batch.sh "$RUN_DIR"
     # 唤醒 Agent A 做一次日志降噪与 record 存盘
-    codex exec "读取最新集群日志回执，提取客观 AgentAFacts 并调用 hybrid_bridge record 存盘：$RUN_DIR"
+    codex exec "读取最新集群日志回执，提取客观 AgentAFacts 并调用 agentic_nas_demo record 存盘：$RUN_DIR"
   elif [[ "$STATE" == "awaiting_proposals" ]]; then
-    PYTHONPATH=demos python3 -m agentic_nas_demo.hybrid_bridge export-obs --run-dir "$RUN_DIR" --out "$RUN_DIR/obs_next.json"
+    PYTHONPATH=demos python3 -m agentic_nas_demo export-obs --run-dir "$RUN_DIR" --out "$RUN_DIR/obs_next.json"
     codex exec --sandbox read-only \
       --output-schema demos/agentic_nas_demo/examples/agent_b_actions.schema.json \
       -o "$RUN_DIR/actions_next.json" \
       "根据 $RUN_DIR/obs_next.json 生成候选架构动作。"
-    PYTHONPATH=demos python3 -m agentic_nas_demo.hybrid_bridge commit-actions \
+    PYTHONPATH=demos python3 -m agentic_nas_demo commit-actions \
       --run-dir "$RUN_DIR" --actions "$RUN_DIR/actions_next.json"
   fi
 done
@@ -162,8 +161,8 @@ done
 每轮职责：
 1. 读取当前轮 round_XX_candidates.json，提交训练与目标设备真实延迟/显存评测任务。
 2. 若遇节点掉线、挂载超时等瞬时基础设施故障，原地重提并累加 infra_flake_retries，切勿记为模型失败。
-3. 从报错日志与硬件 Profile 中仅提取客观描述性事实（oom_arch_ids、diverged_arch_ids、latency_hotspots），严禁提出任何架构修改建议（含 actions/proposals/recommended_field 将被桥接器拒绝）。
-4. 调用 hybrid_bridge record 原子存盘；若进入 awaiting_proposals，导出观察包交由只读子代理 @pareto-architect 生成动作并执行 commit-actions。
+3. 从报错日志与硬件 Profile 中仅提取客观描述性事实（oom_arch_ids、diverged_arch_ids、latency_hotspots），严禁提出任何架构修改建议（含 actions/proposals/recommended_field 将被状态机拒绝）。
+4. 调用 agentic_nas_demo record 原子存盘；若进入 awaiting_proposals，导出观察包交由只读子代理 @pareto-architect 生成动作并执行 commit-actions。
 ```
 
 ### 5.2 Agent B（候选架构策略官 `@pareto-architect`）

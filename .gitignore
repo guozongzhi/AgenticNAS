@@ -3,7 +3,7 @@ __pycache__/
 .DS_Store
 .venv/
 
-# Generated run artifacts stay beside their demo, skill workspace, or experiment code.
+# Generated run artifacts stay beside their demo or experiment code.
 **/outputs/
 **/runs/
 *.sqlite3
@@ -11,7 +11,7 @@ __pycache__/
 *.sqlite3-shm
 *.lock
 
-# Local editor and agent tool state (keep shared .claude/skills/ tracked).
+# Local editor and agent tool state.
 .obsidian/
 .claude/settings.local.json
 .firecrawl/

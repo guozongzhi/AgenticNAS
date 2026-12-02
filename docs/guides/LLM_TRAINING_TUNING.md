@@ -77,7 +77,7 @@
 不要修改架构、数据、评估代码或预算。不要把短训代理结果描述为最终结果。
 ```
 
-建议将一个模型用于主实验，另一个模型仅用于迁移验证；记录模型名称、版本、temperature、最大 token 和提示词版本。更多内部 Agent 边界见 [INTERNAL_AGENT_GUIDE.md](INTERNAL_AGENT_GUIDE.md)。
+建议将一个模型用于主实验，另一个模型仅用于迁移验证；记录模型名称、版本、temperature、最大 token 和提示词版本。更多内部安全脱敏边界见 [INTRANET_PORTING_PLAYBOOK.md](INTRANET_PORTING_PLAYBOOK.md)。
 
 ## 6. 最小研究验收
 
