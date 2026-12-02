@@ -123,6 +123,10 @@ class SearchAndHybridBridgeTests(unittest.TestCase):
 
     def test_callable_json_agent_uses_the_same_search_contract(self) -> None:
         def completion(request: dict) -> str:
+            self.assertIn("memory", request)
+            self.assertIn("evolution_signals", request)
+            self.assertEqual(request["native_evolution_quota"], 0)
+            self.assertEqual(request["allowed_action_schema"]["action"]["allowed_values"]["ffn_ratio"], [2, 3, 4])
             parent = request["pareto_frontier"][0]
             block = parent["architecture"]["blocks"][0]
             new_ratio = 3 if block["ffn_ratio"] != 3 else 4
@@ -149,6 +153,74 @@ class SearchAndHybridBridgeTests(unittest.TestCase):
         )
         self.assertEqual(result.evaluated_count, 4)
         self.assertEqual(result.rejected_actions, 0)
+
+    def test_heuristic_hybrid_cli_completes_multiple_rounds(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = Path(directory)
+            with redirect_stdout(io.StringIO()) as output:
+                cli_main(["--heuristic-agent", "--iterations", "2", "--trace-dir", directory])
+
+            result = json.loads(output.getvalue())
+            state = json.loads((run_dir / "state.json").read_text())
+            sources = {item["source"] for item in state["lineage"]}
+            self.assertEqual(state["status"], "completed")
+            self.assertEqual(result["attempted_count"], 14)
+            self.assertEqual(len(result["hv_trajectory"]), 3)
+            self.assertTrue({"agent_b", "native_evolution"} <= sources)
+
+    def test_commit_rejects_non_frontier_and_new_batch_parents(self) -> None:
+        session = SteppableHybridSession()
+        batch = session.init(initial_population=2, iterations=1, proposals_per_iteration=4)
+        parent, dominated = [
+            ArchitectureSpec.from_dict(candidate["architecture"]) for candidate in batch["candidates"]
+        ]
+        session.record_evaluations([
+            Evaluation(parent.arch_id, 1.0, 1.0, 0.5),
+            Evaluation(dominated.arch_id, 0.5, 2.0, 1.0),
+        ])
+        rng = random.Random(4)
+        action = random_action(parent, rng)
+        child = apply_action(parent, action)
+        with self.assertRaisesRegex(ValueError, "proposal iteration"):
+            session.commit_actions(
+                [action.to_dict()], agent_b_usage=LLMUsageRecord(0, "agent_b", "mock", 1, 1)
+            )
+        next_batch = session.commit_actions([
+            action.to_dict(),
+            random_action(child, rng).to_dict(),
+            random_action(dominated, rng).to_dict(),
+        ])
+        self.assertEqual(len(next_batch["candidates"]), 4)
+        self.assertEqual(session.summary().invalid_actions, 2)
+
+    def test_record_rejects_outcomes_outside_current_batch(self) -> None:
+        session = SteppableHybridSession()
+        initial = session.init(initial_population=1, iterations=1, proposals_per_iteration=1)
+        old = evaluate(ArchitectureSpec.from_dict(initial["candidates"][0]["architecture"]))
+        session.record_evaluations([old])
+        batch = session.commit_actions([])
+        current = evaluate(ArchitectureSpec.from_dict(batch["candidates"][0]["architecture"]))
+        for evaluations, failed in (
+            ([current, old], None),
+            ([current, current], None),
+            ([current], {"untracked": "oom"}),
+            ([], {current.arch_id: "infra_flake"}),
+        ):
+            with self.subTest(evaluations=evaluations, failed=failed):
+                with self.assertRaises(ValueError):
+                    session.record_evaluations(evaluations, failed=failed)
+                self.assertEqual(session.summary().attempted_count, 1)
+
+        bad_metrics = Evaluation(current.arch_id, float("nan"), 1.0, 0.1)
+        with self.assertRaisesRegex(ValueError, "Non-finite evaluation"):
+            session.record_evaluations([bad_metrics])
+        with self.assertRaisesRegex(ValueError, "evaluation iteration"):
+            session.record_evaluations([current], facts=AgentAFacts(iteration=0))
+        with self.assertRaisesRegex(ValueError, "evaluation iteration"):
+            session.record_evaluations(
+                [current], agent_a_usage=LLMUsageRecord(0, "agent_a", "mock", 1, 1)
+            )
+        self.assertEqual(session.record_evaluations([current]).attempted_count, 2)
 
     def test_pure_classical_stateless_memory_and_hybrid_modes(self) -> None:
         seen_observations: list[dict] = []
@@ -330,6 +402,27 @@ class SearchAndHybridBridgeTests(unittest.TestCase):
                 ]
             )
             obs = run_cli(["export-obs", "--run-dir", str(run_dir)])
+            self.assertNotIn("proposal_context", obs)
+            state_before = (run_dir / "state.json").read_bytes()
+            context_path = Path(tmp) / "proposal_context.json"
+            context = {
+                "model_context": "Conv1d inference under a tight latency budget.",
+                "priors": [{
+                    "id": "kernel-cost",
+                    "source": "design-note.md#device-profiling",
+                    "hypothesis": "Smaller FFN kernels may lower latency.",
+                    "applicability": "Use only where the parent has a larger kernel.",
+                }],
+            }
+            context_path.write_text(json.dumps(context), encoding="utf-8")
+            observation_path = run_dir / "obs_01.json"
+            enriched = run_cli([
+                "export-obs", "--run-dir", str(run_dir),
+                "--proposal-context", str(context_path), "--out", str(observation_path),
+            ])
+            self.assertEqual(enriched, {**obs, "proposal_context": context})
+            self.assertEqual(json.loads(observation_path.read_text(encoding="utf-8")), enriched)
+            self.assertEqual((run_dir / "state.json").read_bytes(), state_before)
             parent = obs["pareto_frontier"][0]
             block0 = parent["architecture"]["blocks"][0]
             actions_payload = {

@@ -45,6 +45,18 @@ PYTHONPATH=demos python3 -m agentic_nas_demo init --help
 
 搜索 trace 默认写入 `demos/agentic_nas_demo/outputs/demo/`，包括每轮 observation、Agent actions、`results.tsv` 和最终 Pareto 前沿。该目录已被 Git 忽略。
 
+### 用同一份提示词接入新模型
+
+从 AgenticNAS 仓库根目录打开 Claude Code、OpenCode 或其他代码 Agent，在主会话提交这一句，将占位内容换成目标模型及评估入口：
+
+```text
+读取 docs/guides/NAS_BOOTSTRAP_PROMPT.md 并执行。目标模型是 <模型名或构造入口>，评估入口是 <命令或脚本路径>。
+```
+
+只知道模型名时，也可以先提交模型名，让 Agent 从仓库里定位入口。默认搭建并冒烟验证；具备评估入口、设备和明确预算后，传入 `mode=run` 启动有界真实搜索。若从另一个项目启动，把[启动提示词](docs/guides/NAS_BOOTSTRAP_PROMPT.md)的正文直接粘贴到该项目的主会话即可。
+
+可在同一句话里补充 `knowledge_base=research/papers/parsed/`，也可以指定自己的设计笔记或历史结果。Agent 会挑选适用的先验，把它和模型上下文、当前搜索观测一起用于生成候选。
+
 ## 论文检索与解析
 
 本地 PDF 解析工具按关键词选取证据片段，并把 PDF 页码一起写入 Codex 上下文包。安装 `pypdf`、PyMuPDF 或 Poppler 的 `pdftotext` 任一工具后即可使用：

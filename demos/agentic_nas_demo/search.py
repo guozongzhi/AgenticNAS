@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 import json
+from math import isfinite
 import os
 from pathlib import Path
 import random
@@ -24,6 +25,7 @@ MemoryMode = Literal["stateless", "memory"]
 FORBIDDEN_FACT_KEYS = frozenset(
     {"actions", "proposals", "recommended_action", "recommended_field", "suggested_changes"}
 )
+FAILURE_KINDS = frozenset({"oom", "nan_divergence", "timeout"})
 
 
 @dataclass(frozen=True)
@@ -321,7 +323,12 @@ class SteppableHybridSession:
         return self._candidates_payload(0, pending_ids, architectures)
 
     def export_observation(self) -> dict[str, Any]:
-        state = self._load_state()
+        return self.observation().to_dict()
+
+    def observation(self) -> AgentObservation:
+        return self._observation(self._load_state())
+
+    def _observation(self, state: dict[str, Any]) -> AgentObservation:
         if state["status"] != "awaiting_proposals":
             raise ValueError(
                 f"Cannot export observation while status is {state['status']!r}; record pending evaluations first"
@@ -338,16 +345,7 @@ class SteppableHybridSession:
         attempted = len(state["evaluations"]) + state["failed_evaluations"]
         llm_quota = round(state["proposals_per_iteration"] * state["llm_ratio"])
 
-        base_obs = AgentObservation(
-            iteration=next_iter,
-            evaluated_count=len(evals),
-            remaining_budget=max(0, budget - attempted),
-            pareto_frontier=tuple(CandidateSummary(specs[item.arch_id], item) for item in frontier),
-            allowed_action_schema=ACTION_SCHEMA,
-        ).to_dict()
-        base_obs["requested_action_count"] = llm_quota
-        base_obs["native_evolution_quota"] = state["proposals_per_iteration"] - llm_quota
-        base_obs["evolution_signals"] = {
+        evolution_signals = {
             "hypervolume_2d": hypervolume_2d(
                 evals,
                 ref_quality=state.get("ref_quality", 0.0),
@@ -356,15 +354,26 @@ class SteppableHybridSession:
             "frontier_crowding_gaps": frontier_crowding_gaps(evals),
         }
 
+        memory = None
         if state["memory_mode"] == "memory":
             lineage = [LineageEntry.from_dict(item) for item in state["lineage"]]
-            base_obs["memory"] = {
+            memory = {
                 "visited_arch_ids": sorted(state["architectures"].keys()),
                 "field_sensitivity": compute_field_sensitivity(lineage, frontier_ids),
                 "recent_lineage": [item.to_dict() for item in lineage[-12:]],
                 "agent_a_facts": state["facts_history"][-3:],
             }
-        return base_obs
+        return AgentObservation(
+            iteration=next_iter,
+            evaluated_count=len(evals),
+            remaining_budget=max(0, budget - attempted),
+            pareto_frontier=tuple(CandidateSummary(specs[item.arch_id], item) for item in frontier),
+            allowed_action_schema=ACTION_SCHEMA,
+            requested_action_count=llm_quota,
+            native_evolution_quota=state["proposals_per_iteration"] - llm_quota,
+            evolution_signals=evolution_signals,
+            memory=memory,
+        )
 
     def commit_actions(
         self,
@@ -375,14 +384,20 @@ class SteppableHybridSession:
         state = self._load_state()
         if state["status"] != "awaiting_proposals":
             raise ValueError(f"Cannot commit actions while status is {state['status']!r}")
-        obs = self.export_observation()
+        observation = self._observation(state)
         next_iter = state["current_iteration"] + 1
-        llm_quota = obs["requested_action_count"]
+        llm_quota = observation.requested_action_count or 0
         total_quota = state["proposals_per_iteration"]
+        if agent_b_usage is not None and (
+            agent_b_usage.role != "agent_b" or agent_b_usage.iteration != next_iter
+        ):
+            raise ValueError("Agent B usage must match the role and proposal iteration")
 
         specs = {k: ArchitectureSpec.from_dict(v) for k, v in state["architectures"].items()}
-        evals = [Evaluation.from_dict(v) for v in state["evaluations"].values()]
-        frontier_specs = [specs[item.arch_id] for item in pareto_frontier(evals)]
+        frontier_parents = {
+            item.evaluation.arch_id: item.architecture for item in observation.pareto_frontier
+        }
+        frontier_specs = list(frontier_parents.values())
         if not frontier_specs:
             raise ValueError("Pareto frontier is empty; cannot generate child architectures")
 
@@ -392,9 +407,9 @@ class SteppableHybridSession:
         for raw in raw_actions[:llm_quota]:
             try:
                 action = MutationAction.from_dict(raw)
-                parent = specs.get(action.parent_id)
+                parent = frontier_parents.get(action.parent_id)
                 if parent is None:
-                    raise ValueError("unknown parent_id")
+                    raise ValueError("parent_id must be on the exported frontier")
                 child = apply_action(parent, action)
             except (KeyError, TypeError, ValueError):
                 state["invalid_actions"] += 1
@@ -452,8 +467,6 @@ class SteppableHybridSession:
                 fallback_needed -= 1
 
         if agent_b_usage is not None:
-            if agent_b_usage.role != "agent_b":
-                raise ValueError("commit_actions expects role='agent_b' for agent_b_usage")
             state["llm_usage"].append(agent_b_usage.to_dict())
 
         state["current_iteration"] = next_iter
@@ -463,7 +476,7 @@ class SteppableHybridSession:
         if self.run_dir is not None:
             _write_atomic(
                 self.run_dir / f"iteration_{next_iter:02d}_observation.json",
-                json.dumps(obs, ensure_ascii=False, indent=2),
+                json.dumps(observation.to_dict(), ensure_ascii=False, indent=2),
             )
             _write_atomic(
                 self.run_dir / f"iteration_{next_iter:02d}_actions.json",
@@ -485,12 +498,31 @@ class SteppableHybridSession:
         state = self._load_state()
         if state["status"] != "awaiting_evaluations":
             raise ValueError(f"Cannot record evaluations while status is {state['status']!r}")
-        if gpu_seconds < 0:
-            raise ValueError("gpu_seconds must be non-negative")
+        if not isfinite(gpu_seconds) or gpu_seconds < 0:
+            raise ValueError("gpu_seconds must be finite and non-negative")
+        iteration = state["current_iteration"]
+        if facts is not None and (facts.iteration != iteration or facts.infra_flake_retries < 0):
+            raise ValueError("Agent A facts must match the evaluation iteration and have non-negative retries")
+        if agent_a_usage is not None and (
+            agent_a_usage.role != "agent_a" or agent_a_usage.iteration != iteration
+        ):
+            raise ValueError("Agent A usage must match the role and evaluation iteration")
 
         pending = set(state["pending_arch_ids"])
-        eval_map = {item.arch_id: item for item in evaluations}
-        failed_map = {str(k): str(v) for k, v in (failed or {}).items()}
+        eval_map: dict[str, Evaluation] = {}
+        for item in evaluations:
+            if item.arch_id in eval_map:
+                raise ValueError(f"Duplicate evaluation for architecture: {item.arch_id}")
+            metrics = (item.quality_proxy, item.params_m, item.latency_proxy_ms)
+            if not all(isfinite(value) for value in metrics):
+                raise ValueError(f"Non-finite evaluation for architecture: {item.arch_id}")
+            eval_map[item.arch_id] = item
+        failed_map = failed or {}
+        unexpected = (set(eval_map) | set(failed_map)) - pending
+        if unexpected:
+            raise ValueError(f"Outcomes outside the pending batch: {sorted(unexpected)}")
+        if any(kind not in FAILURE_KINDS for kind in failed_map.values()):
+            raise ValueError(f"Failure kind must be one of {sorted(FAILURE_KINDS)}")
         overlap = set(eval_map).intersection(failed_map)
         if overlap:
             raise ValueError(f"Architectures cannot be both evaluated and failed: {sorted(overlap)}")
@@ -499,8 +531,6 @@ class SteppableHybridSession:
             raise ValueError(f"Missing outcomes for pending architectures: {missing}")
 
         for arch_id, item in eval_map.items():
-            if arch_id not in state["architectures"]:
-                raise ValueError(f"Unknown architecture id: {arch_id}")
             state["evaluations"][arch_id] = item.to_dict()
 
         state["failed_evaluations"] += len(failed_map)
@@ -510,8 +540,6 @@ class SteppableHybridSession:
             state["infra_flake_retries"] += facts.infra_flake_retries
             state["facts_history"].append(facts.to_dict())
         if agent_a_usage is not None:
-            if agent_a_usage.role != "agent_a":
-                raise ValueError("record_evaluations expects role='agent_a' for agent_a_usage")
             state["llm_usage"].append(agent_a_usage.to_dict())
 
         updated_lineage: list[dict[str, Any]] = []
@@ -731,31 +759,19 @@ def run_search(
     )
 
     for iteration in range(1, iterations + 1):
-        obs = session.export_observation()
-        llm_quota = obs["requested_action_count"]
+        observation = session.observation()
+        llm_quota = observation.requested_action_count or 0
         raw_actions: list[dict[str, Any]] = []
         if llm_quota > 0 and policy is not None:
             if hasattr(policy, "propose"):
-                specs = result.architectures
-                evals = result.evaluations
-                frontier = pareto_frontier(evals.values())
-                typed_obs = AgentObservation(
-                    iteration=obs["iteration"],
-                    evaluated_count=obs["evaluated_count"],
-                    remaining_budget=obs["remaining_budget"],
-                    pareto_frontier=tuple(
-                        CandidateSummary(specs[item.arch_id], item) for item in frontier
-                    ),
-                    allowed_action_schema=ACTION_SCHEMA,
-                )
                 actions = policy.propose(  # type: ignore[union-attr]
-                    typed_obs,
+                    observation,
                     random.Random(f"{seed}:policy:{iteration}"),
                     llm_quota,
                 )
                 raw_actions = [action.to_dict() for action in actions]
             else:
-                reply = policy(obs)
+                reply = policy(observation.to_dict())
                 parsed = json.loads(reply) if isinstance(reply, str) else reply
                 raw_actions = list(parsed.get("actions", []))
 

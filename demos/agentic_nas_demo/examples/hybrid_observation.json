@@ -59,7 +59,14 @@
         "cell": ["num_heads", "ffn_ratio"],
         "op": ["ffn_kernel_size", "activation"]
       },
-      "value": "a different value allowed by the architecture description"
+      "value": "a different value allowed by the architecture description",
+      "allowed_values": {
+        "depth": [4, 5, 6, 7, 8, 9, 10],
+        "num_heads": [2, 4, 8],
+        "ffn_ratio": [2, 3, 4],
+        "ffn_kernel_size": [1, 3, 5],
+        "activation": ["gelu", "silu"]
+      }
     }
   },
   "requested_action_count": 4,

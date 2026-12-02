@@ -1,6 +1,6 @@
 # 基于 Archai 的轻量混合演化与双 Agent 挂载指南
 
-本文说明如何在**不引入重型新框架、不重写现有 Archai 核心**的前提下，将 `EvolutionParetoSearch` 拆解为轻量单步 `Ask / Tell` 桥接接口（统一实现见 [`search.py`](../../demos/agentic_nas_demo/search.py) 与 [`__main__.py`](../../demos/agentic_nas_demo/__main__.py)），并挂载到 **OpenCode、Codex 或自研 Harness** 的双 Agent 协作闭环中。内网落地、安全脱敏边界与代码替换细节请配合阅读 [内网移植实操手册](INTRANET_PORTING_PLAYBOOK.md)。
+本文说明如何在**不引入重型新框架、不重写现有 Archai 核心**的前提下，将 `EvolutionParetoSearch` 拆解为轻量单步 `Ask / Tell` 桥接接口（统一实现见 [`search.py`](../../demos/agentic_nas_demo/search.py) 与 [`__main__.py`](../../demos/agentic_nas_demo/__main__.py)），并挂载到 **OpenCode、Codex、Claude Code 或自研 Harness** 的双 Agent 协作闭环中。内网落地、安全脱敏边界与代码替换细节请配合阅读 [内网移植实操手册](INTRANET_PORTING_PLAYBOOK.md)。
 
 ---
 
@@ -39,10 +39,11 @@
    - `candidates`（`list`）：每项含 `arch_id`（规范化架构 SHA-256 前 12 位）与完整声明式 `architecture`。
 2. **评测回执与客观事实** — 样例见 [`agent_a_record_payload.json`](../../demos/agentic_nas_demo/examples/agent_a_record_payload.json)
    - `--evaluations`：`{"evaluations": [{"arch_id", "quality_proxy", "params_m", "latency_proxy_ms"}], "failed": {"<arch_id>": "oom|nan_divergence|timeout"}}`。失败架构计入 `attempted_count` 搜索预算，但不进入 Pareto 前沿。
+   - 回执须覆盖当前批次的每个候选，每个候选恰好出现一次。指标须为有限数值。事实和用量的 `iteration` 须与各自提交的轮次一致。
    - `--facts`（[`AgentAFacts`](../../demos/agentic_nas_demo/search.py)）：仅限客观描述字段 `oom_arch_ids`、`diverged_arch_ids`、`infra_flake_retries`（集群瞬时故障重试次数，独立记账不污染架构记忆）、`latency_hotspots` 与 `notes`。状态机会自动拦截 `actions / proposals / recommended_field` 等越界处方键。
    - `--agent-a-usage` / `--agent-b-usage`（[`LLMUsageRecord`](../../demos/agentic_nas_demo/search.py)）：记录 `iteration`、`role`（`agent_a` 或 `agent_b`）、`model`、`prompt_tokens`、`completion_tokens`、`latency_ms`、`prompt_hash`。
 3. **混合演化观察包 `iteration_XX_observation.json`** — 样例见 [`hybrid_observation.json`](../../demos/agentic_nas_demo/examples/hybrid_observation.json)
-   - 基础前沿：`pareto_frontier`、`remaining_budget`、`allowed_action_schema`。
+   - 基础前沿：`pareto_frontier`、`remaining_budget`、`allowed_action_schema`。可选字段值位于 `allowed_action_schema.action.allowed_values`。
    - 配额说明：`requested_action_count`（归属 `Agent B` 的名额 `round(proposals * llm_ratio)`）与 `native_evolution_quota`（归属底层原生随机变异的名额）。
    - `evolution_signals`（始终包含）：当前 `hypervolume_2d` 与按最大潜在 `ΔHV` 矩形面积降序排列的前沿空洞 `frontier_crowding_gaps`。
    - `memory`（仅 `memory_mode="memory"` 包含，`stateless` 自动剥离）：已访问 `visited_arch_ids`、各 `(level, field)` 历史边际斜率表 `field_sensitivity`、最近 12 条父子差分 `recent_lineage` 与最近 3 轮 `agent_a_facts`。
@@ -56,27 +57,39 @@
 ## 3. 单轮四步 CLI 闭环
 
 ```bash
-NAS_CLI="PYTHONPATH=demos python3 -m agentic_nas_demo"
+nas_cli() { PYTHONPATH=demos python3 -m agentic_nas_demo "$@"; }
 RUN_DIR="demos/agentic_nas_demo/outputs/hybrid_run"
 
 # 1. 初始化种群（产出 round_00_candidates.json）
-$NAS_CLI init --run-dir "$RUN_DIR" \
+nas_cli init --run-dir "$RUN_DIR" \
   --seed 7 --initial-population 6 --iterations 5 --proposals 6 --llm-ratio 0.67
 
 # 2. Agent A 完成训练与真机测速后回填（原子写出 results.tsv 与 search_result.json）
-$NAS_CLI record --run-dir "$RUN_DIR" \
+nas_cli record --run-dir "$RUN_DIR" \
   --evaluations "$RUN_DIR/round_00_evals.json" \
   --facts '{"iteration": 0, "infra_flake_retries": 0, "latency_hotspots": {}}' \
   --gpu-seconds 120.5
 
 # 3. 导出喂给 Agent B 的纯净观察包
-$NAS_CLI export-obs --run-dir "$RUN_DIR" --out "$RUN_DIR/obs_01.json"
+nas_cli export-obs --run-dir "$RUN_DIR" --out "$RUN_DIR/obs_01.json"
 
 # 4. 只读唤起 Agent B 拿到提案后，校验并与原生演化混编生成 round_01_candidates.json
-$NAS_CLI commit-actions --run-dir "$RUN_DIR" \
+nas_cli commit-actions --run-dir "$RUN_DIR" \
   --actions "$RUN_DIR/actions_01.json" \
   --agent-b-usage '{"iteration": 1, "role": "agent_b", "model": "internal-llm", "prompt_tokens": 850, "completion_tokens": 140}'
 ```
+
+### 为提案加入模型上下文与先验知识
+
+主会话从任务说明、知识库或历史结果中选取相关条目，按[示例 JSON](../../demos/agentic_nas_demo/examples/proposal_context.json)整理 `model_context` 和 `priors`。然后将导出的文件交给 Agent B：
+
+```bash
+nas_cli export-obs --run-dir "$RUN_DIR" \
+  --proposal-context demos/agentic_nas_demo/examples/proposal_context.json \
+  --out "$RUN_DIR/obs_01.json"
+```
+
+观察包保留当轮使用的先验，方便回查提案依据。Agent B 根据先验和搜索反馈选父架构与合法变异。动作校验、预算与原生演化仍由状态机负责。省略该参数即可导出原有观察包。需要由主会话检索资料并组织提案时，使用[共用启动提示词](NAS_BOOTSTRAP_PROMPT.md)。
 
 ---
 
@@ -124,7 +137,58 @@ codex exec \
   "请阅读 $RUN_DIR/obs_next.json，严格按 allowed_action_schema 与 requested_action_count 生成靶向 frontier_crowding_gaps 的声明式架构变异。"
 ```
 
-### 4.3 长训练“事件唤醒”脚本模式（训练期 0 LLM Token 消耗）
+### 4.3 Claude Code CLI 与其他 Agent 宿主
+
+#### 让 Claude Code 主会话直接运行
+
+在仓库根目录启动 `claude`，并使用已安装 PyTorch 的 Python 环境。让主会话运行下面的闭环即可，评估时沿用固定评估器和训练配方。
+
+```text
+在独立运行目录启动 AgenticNAS Ask/Tell。
+运行 init 创建初始候选，然后执行固定评估器并调用 record 回填第 0 轮。
+在 awaiting_proposals 阶段调用 export-obs，阅读观察包并生成规定数量的声明式变异，
+通过 commit-actions 提交，再执行评估与 record。
+按状态循环至 completed，输出候选数、提案来源和超体积轨迹。
+使用 PYTHONPATH=demos python3 -m agentic_nas_demo；运行产物写入指定运行目录。
+```
+
+主会话可以交替承担 A 的执行职责和 B 的提案职责。需要非交互运行时，把同一任务说明交给 `claude -p`，并只授权该运行所需的评估器和 NAS CLI 命令。实时查看可将该运行目录传给[本地看板](../../demos/README.md)。[Claude Code 非交互模式](https://code.claude.com/docs/en/headless)
+
+#### 只替换某个角色
+
+替换哪个 Agent 就接哪一侧 JSON。执行宿主继续负责调用评估器和 NAS CLI。不同角色可以使用不同模型和宿主。
+
+| 角色 | 上游输入 | Agent 返回 | 宿主提交 |
+| --- | --- | --- | --- |
+| A 的事实提取 | 本轮评估器的失败映射和重试次数 | 按失败类型归类的候选 ID 和重试次数 | `record --evaluations … --facts … --agent-a-usage …` |
+| B 的架构策略 | `export-obs` 的观察包 | 符合动作 Schema 的 `{"actions":[…]}` | `commit-actions --actions … --agent-b-usage …` |
+
+[Claude Code 桥接示例](../../demos/agentic_nas_demo/examples/claude_code_bridge.py)通过 `claude -p` 调用已配置的模型，读取 JSON 回包里的 `structured_output`，并生成 NAS 用量文件。两个调用都禁用工具，宿主直接执行冻结的评估器。A 的结果会与评估回执核对，数值指标始终来自评估器。用其他 Agent 时，保留这两对输入输出，替换 CLI 调用和用量字段映射即可。[Claude Code 非交互模式](https://code.claude.com/docs/en/headless)
+
+在仓库根目录执行。示例演示第 0 轮回填和第 1 轮提案。运行目录已有初始化候选、评估器生成的 `round_00_evals.json`，以及宿主记录的重试次数。
+
+```bash
+nas_cli() { PYTHONPATH=demos python3 -m agentic_nas_demo "$@"; }
+BRIDGE=demos/agentic_nas_demo/examples/claude_code_bridge.py
+RUN_DIR=demos/agentic_nas_demo/outputs/claude-run
+RETRIES=0  # 用本轮宿主实际记录的基础设施重试次数替换
+
+# 第 0 轮评估结束后，给 A 最小的客观事实输入
+jq --argjson retries "$RETRIES" \
+  '{iteration: 0, failed: (.failed // {}), infra_flake_retries: $retries}' \
+  "$RUN_DIR/round_00_evals.json" > "$RUN_DIR/a_input_00.json"
+python3 "$BRIDGE" agent_a --input "$RUN_DIR/a_input_00.json" --out-dir "$RUN_DIR" &&
+nas_cli record --run-dir "$RUN_DIR" --evaluations "$RUN_DIR/round_00_evals.json" \
+  --facts "$RUN_DIR/agent_a_00_response.json" --agent-a-usage "$RUN_DIR/agent_a_00_usage.json" &&
+nas_cli export-obs --run-dir "$RUN_DIR" --out "$RUN_DIR/obs_01.json" > /dev/null &&
+python3 "$BRIDGE" agent_b --input "$RUN_DIR/obs_01.json" --out-dir "$RUN_DIR" &&
+nas_cli commit-actions --run-dir "$RUN_DIR" --actions "$RUN_DIR/agent_b_01_response.json" \
+  --agent-b-usage "$RUN_DIR/agent_b_01_usage.json"
+```
+
+随后评估 `round_01_candidates.json`，将 A 输入的 `iteration` 改为 1 并回填。生产宿主在 B 配额为零时直接提交空动作；网关调用失败时保留已有状态，可按运行配置重试，或显式提交空动作让原生演化补位。集群提交、轮询和原地重试仍由执行宿主负责。
+
+### 4.4 长训练“事件唤醒”脚本模式（训练期 0 LLM Token 消耗）
 
 当单轮真实训练耗时数十分钟至数小时时，不要让宿主对话挂起轮询，改用轻量外部队列循环按事件唤醒：
 

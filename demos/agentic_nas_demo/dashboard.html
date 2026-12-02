@@ -1,0 +1,364 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>双 Agent 运行看板 · AgenticNAS</title>
+<style>
+  :root { font: 15px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; color: #132421; background: #f5f5ef; }
+  * { box-sizing: border-box; }
+  body { margin: 0 auto; max-width: 1450px; padding: 0 clamp(14px, 3vw, 44px) 36px; }
+  header, .toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  header { border-bottom: 1px solid #7d8781; padding: 12px 0; }
+  header strong { font-size: 1.18rem; }
+  header strong::before { display: inline-block; color: #176c5d; content: "//"; margin-right: 10px; font-weight: 900; }
+  header code { margin-left: 12px; }
+  h1, h2, p { margin: 0; }
+  h1 { font-size: clamp(1.8rem, 4vw, 2.6rem); margin-top: 19px; letter-spacing: -.035em; }
+  h2 { font-size: 1.18rem; }
+  main { display: grid; gap: 16px; }
+  .summary, section { background: #fff; border: 1px solid #b8c0b9; border-radius: 10px; }
+  .summary { display: grid; grid-template-columns: repeat(4, 1fr); margin: 0; padding: 15px 0; }
+  .summary div { padding: 0 18px; min-width: 0; }
+  .summary div + div { border-left: 1px solid #d3d8d1; }
+  dt, .muted, small { color: #52635d; }
+  dd { margin: 4px 0 0; font-size: clamp(1.13rem, 2.5vw, 1.8rem); font-weight: 650; font-variant-numeric: tabular-nums; }
+  #status { display: inline-block; border-radius: 5px; padding: 1px 8px; background: #deeea4; font-size: 1rem; }
+  .row { display: grid; grid-template-columns: 1.25fr 1fr; gap: 16px; }
+  .row:last-of-type { grid-template-columns: 1.55fr 1fr; }
+  section { min-width: 0; padding: 15px 17px; }
+  button, select { font: inherit; color: inherit; border: 1px solid #a5afa7; background: #fff; border-radius: 6px; padding: 5px 10px; }
+  button { cursor: pointer; }
+  button:hover { background: #f0f4e9; }
+  button:focus-visible, select:focus-visible { outline: 2px solid #176c5d; outline-offset: 2px; }
+  button[aria-pressed=true], #refresh { background: #deeea4; border-color: #a4b460; }
+  #rounds, #stages { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 13px; }
+  #stages { padding-top: 13px; border-top: 1px solid #dadeD8; }
+  #stages button { text-align: left; flex: 1 1 90px; }
+  #stages small { display: block; }
+  #stage-info, #candidate-detail { margin-top: 14px; padding: 10px 12px; background: #f3f4ed; border-radius: 6px; overflow-wrap: anywhere; }
+  #stage-info ul { padding-left: 20px; margin: 5px 0 0; }
+  canvas { width: 100%; height: 200px; display: block; }
+  #chart-caption { font-size: .85rem; margin-top: 6px; }
+  table { width: 100%; border-collapse: collapse; margin-top: 10px; font-variant-numeric: tabular-nums; }
+  th, td { padding: 7px 8px; text-align: left; border-bottom: 1px solid #dce1db; white-space: nowrap; }
+  th { background: #f3f4ed; font-weight: 600; }
+  td.num, th.num { text-align: right; }
+  .scroll { overflow-x: auto; }
+  .id { border: 0; padding: 2px 4px; color: #115e51; font-family: ui-monospace, monospace; }
+  code { overflow-wrap: anywhere; }
+  #warning { color: #9d3026; margin-top: 6px; }
+  @media (max-width: 850px) { .row, .row:last-of-type { grid-template-columns: 1fr; } }
+  @media (max-width: 560px) {
+    .summary { grid-template-columns: 1fr 1fr; padding: 0; }
+    .summary div { padding: 9px 12px; }
+    .summary div:nth-child(3) { border-left: 0; }
+    .summary div:nth-child(n+3) { border-top: 1px solid #d3d8d1; }
+    header code { margin-left: 0; display: block; }
+  }
+</style>
+<header>
+  <div><strong>AgenticNAS</strong><code id="run-id"></code></div>
+  <div><small id="refresh-time"></small> <button id="refresh">刷新</button></div>
+</header>
+<main>
+  <div>
+    <h1>双 Agent 运行看板</h1>
+    <p id="run-context" class="muted">正在读取运行记录</p>
+    <p id="warning" role="status"></p>
+  </div>
+  <dl class="summary">
+    <div><dt>运行状态</dt><dd id="status">…</dd></div>
+    <div><dt>候选预算</dt><dd id="budget">…</dd></div>
+    <div><dt>代理超体积</dt><dd id="hv">…</dd></div>
+    <div><dt>基础设施重试</dt><dd id="retries">…</dd></div>
+  </dl>
+  <div class="row">
+    <section>
+      <h2>轮次泳道</h2>
+      <div id="rounds" aria-label="选择轮次"></div>
+      <div id="stages" aria-label="选择阶段"></div>
+      <div id="stage-info" aria-live="polite"></div>
+    </section>
+    <section>
+      <div class="toolbar"><h2 id="chart-title">质量–延迟</h2>
+        <label>图表 <select id="chart-mode"><option value="scatter">质量–延迟</option><option value="hv">超体积轨迹</option></select></label>
+      </div>
+      <canvas id="chart" role="img" aria-label="质量和延迟散点图"></canvas>
+      <p id="chart-caption" class="muted"></p>
+    </section>
+  </div>
+  <div class="row">
+    <section>
+      <div class="toolbar"><h2>候选明细</h2>
+        <label>来源 <select id="source">
+          <option value="">全部</option><option value="initial">初始种群</option>
+          <option value="agent_b">Agent B</option><option value="native_evolution">原生演化</option>
+          <option value="native_fallback">原生补位</option>
+        </select></label>
+      </div>
+      <div class="scroll"><table>
+        <thead><tr><th>架构 ID</th><th>来源</th><th>状态</th><th class="num">质量</th><th class="num">延迟 (ms)</th><th class="num">参数量 (M)</th></tr></thead>
+        <tbody id="candidates"></tbody>
+      </table></div>
+      <p id="candidate-detail" hidden aria-live="polite"></p>
+    </section>
+    <section>
+      <h2>本轮成本</h2>
+      <div class="scroll"><table>
+        <thead><tr><th>角色</th><th class="num">输入 token</th><th class="num">输出 token</th><th class="num">耗时 (s)</th></tr></thead>
+        <tbody id="costs"></tbody>
+      </table></div>
+      <p id="gpu" class="muted"></p>
+    </section>
+  </div>
+</main>
+<script>
+  const $ = id => document.getElementById(id);
+  const stageNames = {proposal: "B 提案", validation: "校验混编", evaluation: "评估执行", record: "A 回填"};
+  const sourceNames = {initial: "初始种群", agent_b: "Agent B", native_evolution: "原生演化", native_fallback: "原生补位"};
+  const resultNames = {pending: "待评", evaluated: "已评估", failed: "失败"};
+  const eventNames = {infra_flake: "基础设施故障", ok: "回执返回", queued: "排队", started: "开始",
+    retrying: "重试", failed: "失败", response_received: "已返回", succeeded: "成功", committed: "已提交"};
+  const number = (x, decimals) => x == null ? "—" : decimals == null ? x.toLocaleString("zh-CN") : x.toFixed(decimals);
+  let run, round, candidate, refreshTimer, stage = "evaluation", loading = false;
+
+  function el(tag, text, parent, className) {
+    const element = document.createElement(tag);
+    if (className) element.className = className;
+    element.textContent = text ?? "";
+    parent.append(element);
+    return element;
+  }
+
+  function render() {
+    const selected = run.rounds[round ?? run.current_iteration];
+    const hv = run.rounds.filter(entry => entry.hypervolume !== null).at(-1)?.hypervolume;
+    $("run-id").textContent = run.run_id;
+    $("run-context").textContent = `代理指标 · Seed ${run.config.seed} · 待评 ${run.pending}` +
+      (run.last_event_at ? ` · 最近事件 ${new Date(run.last_event_at).toLocaleString("zh-CN")}` : "");
+    $("status").textContent = ({
+      completed: "已结束", awaiting_proposals: "待提案", awaiting_evaluations: "待评估回执",
+    })[run.status] ?? run.status;
+    $("budget").textContent = `${run.attempted} / ${run.planned}`;
+    $("hv").textContent = number(hv, 6);
+    $("retries").textContent = `${run.infra_flake_retries} 次`;
+    $("refresh-time").textContent = `读取于 ${new Date(run.refreshed_at).toLocaleTimeString("zh-CN")}`;
+    renderRounds(selected);
+    renderCandidates(selected);
+    renderCosts(selected);
+    drawChart();
+  }
+
+  function pressable(parent, label, active, onClick) {
+    const button = el("button", label, parent);
+    button.type = "button";
+    button.setAttribute("aria-pressed", active);
+    button.addEventListener("click", onClick);
+    return button;
+  }
+
+  function renderRounds(selected) {
+    $("rounds").replaceChildren();
+    for (const entry of run.rounds) {
+      pressable($("rounds"), entry.iteration ? `第 ${entry.iteration} 轮` : "初始评估",
+        entry.iteration === selected.iteration, () => {
+          round = entry.iteration;
+          candidate = null;
+          $("source").value = "";
+          render();
+          $("rounds").children[round].focus();
+        });
+    }
+    $("stages").replaceChildren();
+    for (const [key, name] of Object.entries(stageNames)) {
+      const button = pressable($("stages"), name, stage === key, () => {
+        stage = key;
+        renderRounds(selected);
+        $("stages").children[Object.keys(stageNames).indexOf(key)].focus();
+      });
+      el("small", selected.stages[key], button);
+    }
+    const details = $("stage-info");
+    details.replaceChildren();
+    const accepted = selected.candidates.filter(item => item.source === "agent_b").length;
+    const native = selected.candidates.filter(item => item.source === "native_evolution").length;
+    const fallback = selected.candidates.filter(item => item.source === "native_fallback").length;
+    const resolved = selected.candidates.filter(item => item.status !== "pending").length;
+    el("strong", `${stageNames[stage]} · ${selected.stages[stage]}`, details);
+    const breakdown = {
+      proposal: `B 提案进入评估 ${accepted} 个`,
+      validation: `B 接受 ${accepted} · 原生演化 ${native} · 原生补位 ${fallback}`,
+      evaluation: `已确认候选 ${resolved} / ${selected.candidates.length} · 本轮重试 ${number(selected.retries)}`,
+      record: `累计尝试 ${selected.attempted} · 本轮代理超体积 ${number(selected.hypervolume, 6)}`,
+    };
+    el("p", breakdown[stage], details);
+    const events = selected.events.filter(entry => entry.stage === stage);
+    if (events.length) {
+      const list = el("ul", "", details);
+      for (const event of events) {
+        const attempt = event.attempt_no == null ? "" : `第 ${event.attempt_no} 次 · `;
+        const timestamp = event.ts ? ` · ${new Date(event.ts).toLocaleTimeString("zh-CN")}` : "";
+        el("li", attempt + (eventNames[event.event_type] ?? event.event_type) +
+          (event.simulated ? "（模拟）" : "") + timestamp + (event.error_code ? ` · ${event.error_code}` : ""), list);
+      }
+    } else if (selected.hypervolume === null && stage === "evaluation") {
+      el("p", "等待作业事件，具体进度未知。", details, "muted");
+    }
+  }
+
+  function renderCandidates(selected) {
+    const body = $("candidates");
+    body.replaceChildren();
+    const source = $("source").value;
+    const entries = selected.candidates.filter(item => !source || item.source === source);
+    if (!entries.length) el("td", "本轮没有符合条件的候选", el("tr", "", body)).colSpan = 6;
+    const detail = $("candidate-detail");
+    detail.hidden = true;
+    for (const item of entries) {
+      const row = el("tr", "", body);
+      const button = pressable(el("td", "", row), item.arch_id, candidate === item.arch_id, () => {
+        candidate = candidate === item.arch_id ? null : item.arch_id;
+        renderCandidates(selected);
+        [...body.querySelectorAll("button")].find(control => control.textContent === item.arch_id)?.focus();
+      });
+      button.classList.add("id");
+      const metrics = item.evaluation;
+      el("td", sourceNames[item.source] ?? item.source, row);
+      el("td", item.failure_kind ?? resultNames[item.status] ?? item.status, row);
+      el("td", number(metrics?.quality_proxy, 6), row, "num");
+      el("td", number(metrics?.latency_proxy_ms, 4), row, "num");
+      el("td", number(metrics?.params_m, 4), row, "num");
+      if (candidate === item.arch_id) {
+        detail.hidden = false;
+        const action = item.action;
+        const change = action ? ` · ${action.field}${action.target_index == null ? "" : `[${action.target_index}]`} → ${action.value}` : "";
+        detail.textContent = `${item.arch_id} · ${item.depth} 层 · 父代 ${item.parent_id ?? "—"}${change}` +
+          ` · Δ质量 ${number(item.delta_quality, 6)} · Δ延迟 ${number(item.delta_latency_ms, 6)} ms` +
+          ` · Δ参数 ${number(item.delta_params_m, 6)} M` + (item.frontier ? " · 当前 Pareto 前沿" : "");
+      }
+    }
+  }
+
+  function renderCosts(selected) {
+    const body = $("costs");
+    body.replaceChildren();
+    for (const [role, label] of [["agent_a", "Agent A"], ["agent_b", "Agent B"]]) {
+      const row = el("tr", "", body);
+      el("td", label, row);
+      const records = selected.usage.filter(item => item.role === role);
+      for (const key of ["prompt_tokens", "completion_tokens", "latency_ms"]) {
+        const total = records.reduce((sum, item) => sum + item[key], 0);
+        el("td", !records.length ? "—" : key === "latency_ms" ? number(total / 1000, 1) : number(total), row, "num");
+      }
+    }
+    $("gpu").textContent = `全程 GPU 秒 ${number(run.gpu_seconds, 1)}`;
+  }
+
+  function drawChart() {
+    if (!run) return;
+    const mode = $("chart-mode").value;
+    const canvas = $("chart");
+    const isHv = mode === "hv";
+    $("chart-title").textContent = isHv ? "超体积轨迹" : "质量–延迟";
+    canvas.setAttribute("aria-label", isHv ? "代理超体积随累计尝试数变化" : "质量和延迟散点图，空心点为当前 Pareto 前沿");
+    const main = isHv
+      ? run.rounds.filter(entry => entry.hypervolume !== null).map(entry => [entry.attempted, entry.hypervolume])
+      : run.rounds.flatMap(entry => entry.candidates.filter(item => item.evaluation).map(item =>
+        [item.evaluation.latency_proxy_ms, item.evaluation.quality_proxy, item.frontier, entry.iteration === (round ?? run.current_iteration)]));
+    const baseline = isHv ? (run.baseline ?? []).map(entry => [entry.attempted, entry.hypervolume]) : [];
+    const context = canvas.getContext("2d");
+    const {width, height} = canvas.getBoundingClientRect();
+    const scale = window.devicePixelRatio || 1;
+    canvas.width = width * scale;
+    canvas.height = height * scale;
+    context.scale(scale, scale);
+    context.font = "11px system-ui";
+    context.fillStyle = "#52635d";
+    $("chart-caption").textContent = isHv
+      ? `双 Agent：${main.map(point => number(point[1], 6)).join(" → ") || "—"}` +
+        (baseline.length ? ` · 原生终值 ${number(baseline.at(-1)[1], 6)}` : "") +
+        ` · 参考点（${run.config.ref_quality}, ${run.config.ref_latency_ms} ms）`
+      : "空心点为当前三目标 Pareto 前沿。质量、延迟均为代理指标。";
+    const points = [...main, ...baseline];
+    if (!points.length) {
+      context.fillText("等待首批评估", 16, 36);
+      return;
+    }
+    const left = 63, right = width - 19, top = 23, bottom = height - 37;
+    const xs = points.map(point => point[0]), ys = points.map(point => point[1]);
+    const minX = isHv ? 0 : Math.min(...xs) * .9;
+    const maxX = Math.max(...xs) * (isHv ? 1 : 1.1) || minX + 1;
+    const yMargin = (Math.max(...ys) - Math.min(...ys)) * .12 || .01;
+    const minY = Math.min(...ys) - yMargin, maxY = Math.max(...ys) + yMargin;
+    const x = value => left + (right - left) * (value - minX) / (maxX - minX);
+    const y = value => bottom - (bottom - top) * (value - minY) / (maxY - minY);
+    context.textAlign = "left";
+    context.fillText(isHv ? "超体积" : "质量", 4, 13);
+    for (let tick = 0; tick <= 4; tick++) {
+      const yValue = minY + (maxY - minY) * tick / 4, xValue = minX + (maxX - minX) * tick / 4;
+      context.strokeStyle = "#e1e5dd";
+      context.beginPath();
+      context.moveTo(left, y(yValue));
+      context.lineTo(right, y(yValue));
+      context.stroke();
+      context.textAlign = "right";
+      context.fillText(number(yValue, 3), left - 7, y(yValue) + 4);
+      context.textAlign = "center";
+      context.fillText(isHv ? Math.round(xValue) : number(xValue, 2), x(xValue), bottom + 14);
+    }
+    context.fillText(isHv ? "累计尝试数" : "延迟 (ms)", (left + right) / 2, height - 3);
+    for (const [series, color] of [[main, "#176c5d"], [baseline, "#52635d"]]) {
+      context.strokeStyle = color;
+      context.fillStyle = color;
+      if (isHv && series.length) {
+        context.lineWidth = 2;
+        context.setLineDash(series === baseline ? [4, 3] : []);
+        context.beginPath();
+        series.forEach((point, index) => index ? context.lineTo(x(point[0]), y(point[1])) : context.moveTo(x(point[0]), y(point[1])));
+        context.stroke();
+        context.setLineDash([]);
+      }
+      for (const [px, py, frontier, current] of series) {
+        context.lineWidth = 1.5;
+        context.globalAlpha = isHv || current ? 1 : .55;
+        context.beginPath();
+        context.arc(x(px), y(py), frontier ? 4.5 : 3, 0, 2 * Math.PI);
+        frontier ? context.stroke() : context.fill();
+      }
+    }
+  }
+
+  async function refresh() {
+    if (loading) return;
+    clearTimeout(refreshTimer);
+    loading = true;
+    try {
+      const response = await fetch("/api/run", {cache: "no-store"});
+      if (!response.ok) throw Error("快照暂不可用");
+      run = await response.json();
+      $("warning").textContent = "";
+      render();
+    } catch {
+      $("warning").textContent = run ? "刷新失败，当前显示上一次有效快照。" : "暂时无法读取运行记录。";
+    } finally {
+      loading = false;
+      if (!document.hidden && (run?.status !== "completed" || $("warning").textContent)) {
+        refreshTimer = setTimeout(refresh, 2000);
+      }
+    }
+  }
+
+  $("refresh").addEventListener("click", refresh);
+  $("source").addEventListener("change", () => {
+    candidate = null;
+    if (run) renderCandidates(run.rounds[round ?? run.current_iteration]);
+  });
+  $("chart-mode").addEventListener("change", drawChart);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) clearTimeout(refreshTimer);
+    else if (run?.status !== "completed") refresh();
+  });
+  new ResizeObserver(drawChart).observe($("chart"));
+  refresh();
+</script>
+</html>

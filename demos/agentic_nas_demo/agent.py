@@ -6,7 +6,17 @@ import random
 from typing import Any, Callable, Protocol
 
 from .pareto import Evaluation
-from .search_space import ArchitectureSpec, MutationAction, random_action
+from .search_space import (
+    ACTIVATIONS,
+    FFN_KERNELS,
+    FFN_RATIOS,
+    MAX_DEPTH,
+    MIN_DEPTH,
+    NUM_HEADS,
+    ArchitectureSpec,
+    MutationAction,
+    random_action,
+)
 
 
 @dataclass(frozen=True)
@@ -28,15 +38,24 @@ class AgentObservation:
     remaining_budget: int
     pareto_frontier: tuple[CandidateSummary, ...]
     allowed_action_schema: dict[str, Any]
+    requested_action_count: int | None = None
+    native_evolution_quota: int | None = None
+    evolution_signals: dict[str, Any] | None = None
+    memory: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload = {
             "iteration": self.iteration,
             "evaluated_count": self.evaluated_count,
             "remaining_budget": self.remaining_budget,
             "pareto_frontier": [candidate.to_dict() for candidate in self.pareto_frontier],
             "allowed_action_schema": self.allowed_action_schema,
         }
+        for name in ("requested_action_count", "native_evolution_quota", "evolution_signals", "memory"):
+            value = getattr(self, name)
+            if value is not None:
+                payload[name] = value
+        return payload
 
 
 class AgentPolicy(Protocol):
@@ -97,5 +116,12 @@ ACTION_SCHEMA: dict[str, Any] = {
             "op": ["ffn_kernel_size", "activation"],
         },
         "value": "a different value allowed by the architecture description",
+        "allowed_values": {
+            "depth": list(range(MIN_DEPTH, MAX_DEPTH + 1)),
+            "num_heads": list(NUM_HEADS),
+            "ffn_ratio": list(FFN_RATIOS),
+            "ffn_kernel_size": list(FFN_KERNELS),
+            "activation": list(ACTIVATIONS),
+        },
     },
 }

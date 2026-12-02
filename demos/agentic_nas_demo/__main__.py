@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 from typing import Any
 
+from .agent import HeuristicAgent
 from .pareto import Evaluation
 from .search import (
     AgentAFacts,
@@ -54,6 +55,10 @@ def _run_step_cli(argv: list[str]) -> None:
     obs_p = sub.add_parser("export-obs", help="Export enriched Pareto observation for Agent B")
     obs_p.add_argument("--run-dir", type=Path, required=True)
     obs_p.add_argument("--out", type=Path, default=None)
+    obs_p.add_argument(
+        "--proposal-context",
+        help="Optional JSON object or path with model context and selected prior knowledge for Agent B",
+    )
 
     commit_p = sub.add_parser(
         "commit-actions",
@@ -90,6 +95,14 @@ def _run_step_cli(argv: list[str]) -> None:
         )
     elif args.command == "export-obs":
         out = session.export_observation()
+        if args.proposal_context is not None:
+            try:
+                context = _load_json_arg(args.proposal_context)
+            except (ValueError, OSError) as exc:
+                obs_p.error(f"--proposal-context: {exc}")
+            if not isinstance(context, dict):
+                obs_p.error("--proposal-context must be a JSON object")
+            out["proposal_context"] = context
         if args.out is not None:
             _write_atomic(args.out, json.dumps(out, ensure_ascii=False, indent=2))
     elif args.command == "commit-actions":
@@ -141,6 +154,11 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--iterations", type=int, default=3)
     parser.add_argument("--proposals", type=int, default=4)
     parser.add_argument(
+        "--heuristic-agent",
+        action="store_true",
+        help="Exercise the hybrid loop with a local heuristic filling half the proposal slots",
+    )
+    parser.add_argument(
         "--trace-dir",
         type=Path,
         default=Path(__file__).resolve().parent / "outputs" / "demo",
@@ -148,6 +166,8 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(effective_argv)
 
     result = run_search(
+        policy=HeuristicAgent() if args.heuristic_agent else None,
+        llm_ratio=0.5 if args.heuristic_agent else None,
         seed=args.seed,
         initial_population=args.initial_population,
         iterations=args.iterations,

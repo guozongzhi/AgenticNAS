@@ -15,3 +15,6 @@ package-dir = {"" = "demos"}
 [tool.setuptools.packages.find]
 where = ["demos"]
 include = ["agentic_nas_demo*"]
+
+[tool.setuptools.package-data]
+agentic_nas_demo = ["dashboard.html"]

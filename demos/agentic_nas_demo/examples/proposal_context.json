@@ -1,0 +1,12 @@
+{
+  "model_context": "Conv1d Transformer. Use the current Pareto observations to target latency without changing the training recipe. Demo latency is a proxy.",
+  "priors": [
+    {
+      "id": "smaller-ffn-kernel",
+      "source": "docs/design/DESIGN.md (FFN kernel search space)",
+      "evidence": "untested_hypothesis",
+      "hypothesis": "A smaller FFN kernel may reduce latency while preserving quality.",
+      "applicability": "Try a supported smaller kernel on a Pareto parent, then evaluate the change under the same recipe. Confirm any deployment benefit on the target device."
+    }
+  ]
+}
